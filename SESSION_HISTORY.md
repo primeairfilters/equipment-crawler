@@ -156,12 +156,27 @@ The user asked for a fine-tooth-comb check for anything spending more AI than it
   with the once-per-reader-version check (`issue_checks`) removed. Prod: 12 garbled_text issues, all fixed, 0 open.
 - **`test_p7_models.py`'s failure, fixed the same day:** it still expected the 4,000-token answer limit (16,000 since
   2026-11-08). It is the only test that pins the limit, which is part of the tagger's version, so it now pins 16,000.
-- **Full suite after all of the above: 1,334 passed, 2 failed, both flaky photo uploads** (below).
-- **Flaky:** `test_doc_uploads.py::test_a_photo_of_a_printed_label_becomes_a_document` failed 3 of 8 runs on the old
-  code, and `test_each_kind_of_file_is_tagged_live_and_a_search_finds_its_text[label.png]` 1 of 8 on 2896f25 (3 of 8
-  after): both OCR a photo printed with a random model code (`code()`), and some codes read badly. Don't read a
-  failure of either as a break. Not fixed: a fixed code would make them steady, but which codes OCR misreads was not
-  checked.
+- **Full suite after all of the above: 1,334 passed, 2 failed, both flaky photo uploads**, fixed below.
+- **The flaky photo tests, fixed (2026-11-29):** of 150 random `code()` label photos, 21 failed: 12 because OCR read
+  the code (often exactly, e.g. 39%) but under `ocrchild.MIN_CONFIDENCE` (40), so it was dropped, and 9 misreads of the
+  test font ("3" as "38", "5" as "S", "7JA" as "7ZJA"). The photo tests now print `PHOTO_CODE` (RAXPN4FT7JA, reads
+  exactly as PNG and JPEG at about 90; OCR is deterministic per image; safe to fix because the tests roll back and
+  "already had" and search read the database). 10 of 10 runs passed; checked they fail with OCR dropping every word.
+- **Found while fixing them, not changed (the user's call after a real test):** OCR drops words it scores under 40%,
+  and a model number is the word it is least sure of (not an English word). A rule keeping unsure words shaped like
+  model numbers (5+ characters, letters and digits) took the test photos from 12 dropped to 0 and 129 right to 134 of
+  150, but kept 7 misread numbers for 5 recovered right ones, so wrong numbers would reach tagging. On 20 of the 144
+  real photos rejected as "no readable words in it" (downloaded read-only with the user's OK, then deleted), the rule
+  changed nothing: 14 gave no words at all even unfiltered and upright, and the 3 looked at were photos of
+  technicians working, rightly rejected. Changing `ocrchild.py` also re-OCRs every scanned page (2,990 documents need
+  OCR) and rebuilds every document's sections, time not measured. Revisit only if real data-tag photos are seen
+  losing their model number. `docchild.read_photo` already turns photos upright (`exif_transpose`).
+- **Photo uploads on prod:** 263 of 300 rejected: 144 "no readable words in it" (2026-11-06; the sample above says
+  mostly photos with no text) and 119 on 2026-11-08 with no reason, never processed by the crawler (no
+  `processed_at`, no page). Neither the crawler nor HVACApp's admin page sets 'rejected' without a reason, and no note
+  explains it: still unknown. None has a parse issue, so none is ever retried.
+- **The inbox's 30-day expiry (`aws/inbox-lifecycle.json`) was never applied** to `tracforce-equipment-docs`
+  (`get-bucket-lifecycle-configuration`: none), so inbox files, test leftovers included, never expire.
 
 ## 2026-11-23 — LIVE_CAMERA_CIRCLE.md phase 7: owner's manuals
 
