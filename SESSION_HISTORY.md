@@ -126,7 +126,8 @@ built yet; the options went to the user.
   `test_p5_gapfill.py`: a real gap fill for brand B held mid-search on a second connection while brand A's runs
   (failed before with the prod error "Another gapfill is already running"), and the same brand refused (checked it
   fails with the lock check off). Full suite: 1,336 passed, 1 failed (the known flaky EXPLAIN test in
-  `test_p14_search.py`). **Check after deploy:** no "Another gapfill is already running" lines in run reports.
+  `test_p14_search.py`). Committed (726f3d7) and deployed by the user 2026-11-29, with the tagging reserve and the
+  other 2026-11-29 fixes. **Check after deploy:** no "Another gapfill is already running" lines in run reports.
 - **Why Trane made 0 searches on its Nov 5, 8 and 9 turns** while money was left ($7.58 to $26.39 spent): not checked.
   Then only ENERGY STAR families were searched (the found-model search came on Nov 21); Trane has 185 found families
   due now, so it does not change December.

@@ -5,8 +5,10 @@
 **The crawler is step 1 of a circle** (the user, 2026-11-22): the crawler collects documents → RAG reads, sections,
 tags, embeds and searches them → Live Camera and Breeze use them to help the person at the unit → what Live Camera
 learns (misses, wrong answers, pages a live web search found, brands it didn't know) feeds back to the crawler. **The
-Live Camera/Breeze user's experience is the goal; every crawler and RAG change is judged by what it does for that
-person's answer**, not by pages, coverage or cost alone. Two users: company techs (fast, exact answers) and Tech Support
+Live Camera/Breeze user's experience is the goal; every crawler and RAG change is judged first by what it does for that
+person's answer, and AI cost comes right behind it**, ahead of pages and coverage. When the two pull against each
+other, the user's answer wins, but **always show the user the AI cost difference** (per call, per month, one-time,
+from prod `ai_calls` or a measured test) so they can choose whether they want the change (the user, 2026-11-29). Two users: company techs (fast, exact answers) and Tech Support
 users (inexperienced, need plain step-by-step help). Every decision, test result and parked item from that discussion
 is in the HVACApp project memory, `~/.claude/projects/-Users-cesarbielich-Documents-repos-HVACApp/memory/project_live_camera_pipeline_goal.md`.
 Read it before crawler, RAG or Live Camera work.
