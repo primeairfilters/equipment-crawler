@@ -95,6 +95,24 @@ like) matter far more than brand number 350.
   (`issues.scan`), so its 2,181 counts scans. unreadable and needs_password are recorded where the file is read.
 - **Speed note (HVACApp mental_notes.md):** `documents.reread_unread` reads 20 of the 127 PDFs with no text again every
   run, 0 recovered in runs 55 to 61, including the password-locked ones.
+- **Which can be fixed, checked the same day** (files fetched with the crawler's name, read with the crawler image's
+  libraries, then deleted):
+  - **Mostly scanned (118): nothing to read.** Grohe 66 (picture-only install sheets; the stored text of one is 120
+    characters, the cover's code and numbers), DEIF 18 (2D/3D drawings, "green passports"), A.O. Smith 11 energy
+    labels, Arlington 7 line drawings, exploded views, a Lennox `blank.pdf`. 61 are 1 page. Ebara (98 pages, 47 read)
+    and 3M (22, 10 read) are part-read. No HVAC manual for the brands users ask about.
+  - **Password (21): all ClimateMaster (`files.climatemaster.com/69-*.pdf` and others), really locked.** PDFium and
+    pdfminer both refuse it with no password; the file has 40-bit standard encryption (R 2) with a user password.
+  - **PDF won't open (5): broken on the maker's own server.** The sites serve the same bytes today. Carrier
+    OM40GJD-03FR (French) ends mid-stream; Swegon's brochure is cut at exactly 4 MiB with no `%%EOF`; Daikin
+    ss-dm80vc (spec sheet) has no /Root. qpdf (pikepdf) could repair none. DoorKing (2) not fetched, same error.
+  - **Office files (3):** Daikin's .docx is a corrupt zip at the source; Swegon's 25 MB EPD .xlsx ran out of memory;
+    CaptiveAire's "DCV Specification.docx" is **Strict Open XML** (relationships under `purl.oclc.org`), which the
+    docx reader does not take: the only reader-fixable one, an engineer's spec, 1 file on prod.
+  - **Cut at 1,000 pages (4): DEIF** generator manuals, 1,056 to 1,140 pages; 88 to 95% was read.
+  - **Seen on the way, not followed up:** DM80VC (Daikin furnace) counts as "has a manual" only through the One+
+    thermostat guide and a vent kit sheet (`HAS_NO_MANUAL_SQL` takes any install manual naming the model), so its
+    own install manual is never searched for.
 
 ## 2026-11-29 (later) — which brands the missing-manual searches reach, researched before building (prod, read-only)
 
