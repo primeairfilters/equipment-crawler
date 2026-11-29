@@ -50,6 +50,10 @@ def run_child(monkeypatch, page_text, closed=None):
     from crawler import pdfchild
 
     class Page:
+        # read by the overprint check (pdfchild.overprinted, 2026-11-10): no stacked letters, so pdfplumber reads the
+        # page. Without it the check failed on the stand-in and sent the page to pdfium, which the stand-in cannot read.
+        chars = []
+
         def extract_text(self):
             return page_text
 

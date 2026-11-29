@@ -141,8 +141,15 @@ The user asked for a fine-tooth-comb check for anything spending more AI than it
   document search.
 - **Flaky:** `test_p14_search.py::test_the_words_way_finds_heading_words_through_the_heading_index` reads an EXPLAIN
   plan and passed 2 of 4 runs alone on the same code (it depends on the testing database's statistics).
+- **`test_p3_pdf_child.py`'s 3 failures, looked into the same day:** a stale test, not a reader bug. They began with
+  bc90ad4 (2026-11-10, the overprint check `pdfchild.overprinted`, which reads `page.chars`; walked back through every
+  reader commit: passing on afc2dab, failing from bc90ad4). The test's stand-in page had no `chars`, so the check
+  failed (on 2026-11-11 `_overprinted_or_unreadable` turned that into "send the page to pdfium", which the stand-in
+  cannot read, hence the later `pypdfium2.raw` error). The stand-in now has `chars = []`, so the real check runs.
+  The tests guard the 50,000-character page cut and `page.close()` (a 37 MB manual: 1.6 GB without it, 0.2 GB with
+  it), unguarded for 19 days; checked that each fails with its line removed.
 - **Other tests failing before these changes (checked on the old code, not touched):** `test_p7_models.py` 1 (still expects the 4,000-token answer limit, 16,000
-  since 2026-11-08), `test_p3_pdf_child.py` 3 and `test_parse_issues.py` 1 (not looked into).
+  since 2026-11-08), `test_parse_issues.py` 1 (not looked into).
 - **Flaky:** `test_doc_uploads.py::test_a_photo_of_a_printed_label_becomes_a_document` failed 3 of 8 runs on the old
   code (the OCR reads too few words from a photo with a random model code); don't read a failure of it as a break.
 
