@@ -135,6 +135,10 @@ built yet; the options went to the user.
   starts at 09:00 UTC on Nov 30, before the reset, with no money. Tonight's queue starts Bohn, Bosch, Bradford White,
   Briggs & Stratton, Broan, Bryant (6th), ... Carrier (17th): with 8 to 18 brands a night lately, Bryant and Carrier
   would likely take their turns with no money and go to the back on Dec 1, as on Nov 22.
+- **"Run all the time" turned back on by the user 2026-11-29 19:53 UTC**, after the deploy (no brand priority, so
+  the turn order no longer matters). Run 62 started 19:54 UTC; a minute later it had taken 6 brand turns and made 0
+  AI calls (November's money is used up). The run going at 00:00 UTC Dec 1 keeps November for gap-fill and brand
+  budgets until it ends (see below): accepted, $0 difference, searches a few hours late.
 - **Decided (the user, 2026-11-29): no brand priority.** "I need them all": every brand keeps its turn in the normal
   rotation; the searches are not steered to the brands users ask about.
 - **Found, not changed: a run keeps the month it started in for some steps.** `auto._run` fixes `now` at the run's
