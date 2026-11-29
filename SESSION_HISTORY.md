@@ -84,6 +84,29 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-11-29 (night) — three free fixes before turning runs back on
+
+The user's point: with "Run all the time" on there is no gap to deploy, so the free fixes go first. All $0 in AI;
+each test watched fail first. Full suite: 1,353 passed.
+
+- **A run reads the month at the time** (`auto.run_auto`: `now` may be a clock function; by default the real clock).
+  The brand's own budget, the coverage step (gap-fill, the public list, site search), the miss sorting and the
+  report's "this month" read `current()`; the report's start time and "new since" keep the start. Test
+  `test_coverage.py::test_a_run_going_at_midnight_on_the_1st_searches_with_the_new_months_money` (November over the cap
+  and the brand's $5; the turn after midnight searches 3 families booked in December). Failed before with the brand
+  over budget, and with the coverage step alone put back to the start time (0 searches).
+- **The Breeze-miss search asks for the owner's manual too** (`gapfill.WANT_MISS`: "spec sheet, installation manual,
+  service manual or owner's manual (use and care)", still one search); closes the 2026-11-23 open item.
+  ENERGY STAR families with no document keep `WANT_ANY`. Test in `test_p5_gapfill.py`.
+- **The nightly re-read reads a PDF with no text once per reader version** (`documents.reread_unread`, recorded in
+  `issue_checks` as 'reread' for every PDF the reader ran on, failed or not; `reread` returns `tried`), and never one
+  whose parse issue is needs_password. Prod 2026-11-29: of the 127 such PDFs, 21 are locked, 91 have a reader issue
+  at the current version, 15 none. After deploy each is read once more (20 a run), then left until the reader
+  changes. Prod's runs already write `issue_checks` (37,968 garbled_text rows, latest 2026-11-29 23:13). Tests in
+  `test_p12_reread.py`. Not measured: the time it saves per run.
+- **Still open:** approving `literature.nordyne.com` for Nortek and Mammoth (known host, not approved, 0 pages;
+  `./crawl ok literature.nordyne.com --brand "Nortek"`, the same with `--brand "Mammoth"`).
+
 ## 2026-11-29 (evening) — prod parse issues after the deploy (read-only)
 
 - **Open on prod:** 118 mostly_scanned, 8 unreadable (5 PDFs PDFium can't open, "Data format error": Swegon, Carrier,
@@ -195,10 +218,9 @@ built yet; the options went to the user.
   (`month`) and the miss sorting use it, while tagging (`extract_pass`) and the link check read the real clock. So a
   run going at midnight UTC on Dec 1 makes no missing-manual searches and still treats York as over its $5 until it
   ends (a full pass took about 15 hours), while tagging and the link check spend December's money at once. Avoided
-  for now by turning "Run all the time" on just after 00:00 UTC Dec 1. A fix would read the clock per step.
+  for now by turning "Run all the time" on just after 00:00 UTC Dec 1. Fixed later the same day (see above).
 - **Still open:** whether brands named by users but not crawled (ADP, Nordyne, Gibson) should be
-  added; the run's
-  fixed month above.
+  added. (The run's fixed month: fixed later the same day, see above.)
 
 ## 2026-11-29 — AI spending review before the Dec 1 reset (prod, read-only), and three fixes
 

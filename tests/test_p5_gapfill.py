@@ -499,6 +499,22 @@ def test_a_breeze_miss_search_is_not_held_back_for_tagging(runtime_conn):
     assert len(fake.searches()) == 1
 
 
+def test_a_breeze_miss_search_also_asks_for_the_owners_manual(runtime_conn):
+    # LIVE_CAMERA_CIRCLE D15 (open since 2026-11-23): Tech Support users need the owner's ("Use & Care") manual, and the
+    # miss search asked only for "spec sheet or installation manual". Still one search.
+    from crawler.gapfill import search_family
+    name, brand_id = tracked(runtime_conn, [])
+    f = fam("M")
+    fake = FakeGapAI()
+    search_family(runtime_conn, fake, brand_id, f, now=T0, cap_usd=Decimal("50"), purpose="miss_search")
+    [search] = fake.searches()
+    query = search[3].lower()
+    assert f.lower() in query and "spec sheet" in query
+    assert "installation manual" in query and "service manual" in query
+    assert "owner's manual" in query and "use and care" in query
+    assert search[5] == 1  # one web search, as before
+
+
 class _HeldGapAI(FakeGapAI):
     """A search that waits inside find_documents until released: a gap fill that is still going."""
 

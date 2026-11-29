@@ -26,6 +26,9 @@ import hashlib
 MAX_SEARCHES_PER_MONTH = 2000  # about a penny each (200 cost $2.29 in Nov 2026); the dollar cap still holds
 WANT_ANY = "spec sheet or installation manual"
 WANT_MANUAL = "installation manual, service manual or owner's manual (use and care)"  # owner's: D15, for Tech Support users
+# A Breeze miss on a model with no manual (search_family): anything that answers the person at the unit, the owner's
+# manual too (D15, open from 2026-11-23 until 2026-11-29). Still one search.
+WANT_MISS = "spec sheet, installation manual, service manual or owner's manual (use and care)"
 MAX_TOKENS = 4000
 ASSUMED_INPUT_TOKENS = 60_000
 MISS_BACKOFF = timedelta(days=180)
@@ -210,7 +213,7 @@ def search_family(conn, client, brand_id, fam, *, now=None, cap_usd=None, purpos
     if not hosts:
         return None
     model = ai.HAIKU if client.supports_web_search(ai.HAIKU) else ai.SONNET
-    done = _search(conn, client, model, brand_id, name, fam, hosts, cap, now, purpose)
+    done = _search(conn, client, model, brand_id, name, fam, hosts, cap, now, purpose, want=WANT_MISS)
     return None if done is None else done[0]
 
 

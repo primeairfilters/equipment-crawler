@@ -77,8 +77,13 @@ def run_auto(conn, *, fetcher, link_checker=None, ai_client=None, embedder=None,
     if timed:  # P24: the nightly window (stop_at is 6 AM Pacific, in UTC); a run by hand has none
         window.set_stop(stop_at, clock, recheck)
     try:
+        # now: a datetime fixes the clock for the whole run (tests), a function is the clock; by default the real one.
+        # Steps that count this month's money read it at the time (2026-11-29: a run going at midnight on the 1st kept
+        # the month it started in, so it made no missing-manual searches until it ended).
+        current = now if callable(now) else (lambda: now) if now else _utcnow
         return _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit, sleep,
-                    now or _utcnow(), max_pages, wait_seconds, poll_seconds, public_lists, workers, connect, make_fetcher)
+                    current(), max_pages, wait_seconds, poll_seconds, public_lists, workers, connect, make_fetcher,
+                    current)
     finally:
         if timed:
             window.clear()
@@ -86,7 +91,9 @@ def run_auto(conn, *, fetcher, link_checker=None, ai_client=None, embedder=None,
 
 
 def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit, sleep, now, max_pages, wait_seconds,
-         poll_seconds, public_lists, workers=1, connect=None, make_fetcher=None):
+         poll_seconds, public_lists, workers=1, connect=None, make_fetcher=None, current=None):
+    """now: when the run started (its report, what is new since); current(): the time now, for this month's money."""
+    current = current or (lambda: now)
     interrupted = len(_rows(conn, "UPDATE runs SET state = 'interrupted', finished_at = now() AT TIME ZONE 'UTC' "
                                   "WHERE state = 'running' RETURNING id"))
     run_id = _rows(conn, "INSERT INTO runs (state) VALUES ('running') RETURNING id")[0][0]
@@ -113,7 +120,9 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
 
     step = stepper(conn, commit)
 
-    month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    def month_start():
+        return current().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
     step("reading the admin page's brands", lambda: _sync(conn))
     from crawler.kb import follow_trades
     summary["trades"] = step("following the brands' trades", lambda: follow_trades(conn)) or {}
@@ -175,7 +184,7 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
         _rows(conn, "UPDATE brands SET last_turn_run = %s WHERE id = %s", (run_id, brand_id))
         commit()
         spent = _rows(conn, "SELECT COALESCE(SUM(cost_usd), 0) FROM ai_calls WHERE brand_id = %s AND created_at >= %s",
-                      (brand_id, month))[0][0]
+                      (brand_id, month_start()))[0][0]
         over = Decimal(spent) >= Decimal(budget)
         row = summary["brands"][name] = {"fetched": 0, "not_modified": 0, "failed": 0, "refused": 0, "tagged": 0,
                                          "waiting_for_ai": 0, "over_budget": over, "spent_this_month": float(spent)}
@@ -208,7 +217,7 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
         step(f"host trials for {name}", lambda: _trials(conn, brand_id, name, summary))
         row["coverage"] = step(f"coverage for {name}", lambda: _coverage(
             conn, fetcher if public_lists else None, None if over else ai_client, brand_id, name, first_document,
-            run_id, now, commit))
+            run_id, current(), commit))
         row["waiting_for_ai"] = _rows(conn, "SELECT COUNT(*) FROM pages WHERE brand_id = %s AND ai_batch_id IS NOT NULL",
                                       (brand_id,))[0][0]
         # The admin page's "Download for Claude" hands over the stored fix list, so it follows the problems found
@@ -263,7 +272,7 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
     vectors("embedding")
     if owner_connect is not None:
         summary["pruned"] = step("prune", lambda: _prune(owner_connect))
-    sorted_misses = step("sorting Breeze misses", lambda: _misses(conn, ai_client, embedder, now, commit)) or {}
+    sorted_misses = step("sorting Breeze misses", lambda: _misses(conn, ai_client, embedder, current(), commit)) or {}
     summary["misses"] = sorted_misses
     for brand, count in sorted_misses.get("uncovered", []):
         summary["needs_you"].append(f"Breeze was asked about {brand} {count} time(s), a brand the crawler does not "
@@ -288,7 +297,7 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
     summary["ai_spent"] = float(_rows(conn, "SELECT COALESCE(SUM(cost_usd), 0) FROM ai_calls WHERE id > %s",
                                       (first_call,))[0][0])
     summary["ai_spent_month"] = float(_rows(conn, "SELECT COALESCE(SUM(cost_usd), 0) FROM ai_calls WHERE created_at >= %s",
-                                            (month,))[0][0])
+                                            (month_start(),))[0][0])
     text = _report(summary, now)
     _rows(conn, "UPDATE runs SET state = 'done', finished_at = now() AT TIME ZONE 'UTC', summary = %s, report = %s "
                 "WHERE id = %s", (json.dumps(summary, default=str), text, run_id))

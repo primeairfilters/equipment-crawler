@@ -63,11 +63,26 @@ def reread_unread(conn, after_document=None, limit=REREAD_PER_NIGHT):
     """The nightly run's share of reread: a few kept PDFs that have no text at all (the reader or OCR failed on them),
     the least recently tried first, so one that keeps failing goes to the back (reread stamps updated_at). Before
     2026-11-21 reread ran only by hand and such PDFs stayed without text (prod: 19 skipped scans)."""
-    ids = [r[0] for r in _rows(conn, "SELECT id FROM documents WHERE file_type = 'pdf' AND hidden_at IS NULL "
-                                     "AND COALESCE(text_pages, 0) = 0 ORDER BY updated_at, id LIMIT %s", (limit,))]
+    # Once per reader version (2026-11-29: prod took 20 of its 127 such PDFs every run and recovered none in runs 55 to
+    # 61, with a reader unchanged since 2026-11-12), and never one locked with a password (no code change opens it).
+    from crawler import textextract
+    reader = textextract.reader_version()
+    ids = [r[0] for r in _rows(
+        conn, "SELECT d.id FROM documents d WHERE d.file_type = 'pdf' AND d.hidden_at IS NULL "
+              "AND COALESCE(d.text_pages, 0) = 0 "
+              "AND NOT EXISTS (SELECT 1 FROM parse_issues i WHERE i.content_sha = d.content_sha "
+              "                AND i.state = 'needs_password') "
+              "AND NOT EXISTS (SELECT 1 FROM issue_checks c WHERE c.document_id = d.id AND c.check_name = 'reread' "
+              "                AND c.version = %s) "
+              "ORDER BY d.updated_at, d.id LIMIT %s", (reader, limit))]
     if not ids:
-        return {"read": 0, "unreadable": 0, "documents": []}
-    return reread(conn, after_document=after_document, documents=ids)
+        return {"read": 0, "unreadable": 0, "documents": [], "tried": []}
+    done = reread(conn, after_document=after_document, documents=ids)
+    for document_id in done["tried"]:
+        _rows(conn, "INSERT INTO issue_checks (document_id, check_name, version) VALUES (%s, 'reread', %s) "
+                    "ON CONFLICT (document_id, check_name) DO UPDATE SET version = EXCLUDED.version, "
+                    "checked_at = (now() AT TIME ZONE 'UTC')", (document_id, reader))
+    return done
 
 
 def reread(conn, brand_id=None, after_document=None, documents=None):
@@ -80,7 +95,7 @@ def reread(conn, brand_id=None, after_document=None, documents=None):
     from crawler.textextract import ExtractError, extract_pdf, index_page
 
     if not library.configured():
-        return {"read": 0, "unreadable": 0, "documents": []}
+        return {"read": 0, "unreadable": 0, "documents": [], "tried": []}
     docs = _rows(conn, "SELECT DISTINCT d.id, d.content_sha, d.file_type FROM documents d JOIN document_urls du ON du.document_id = d.id "
                        "JOIN pages p ON p.id = du.page_id WHERE (CASE WHEN %s::bigint[] IS NULL "
                        "THEN d.page_count = 0 OR d.needs_ocr ELSE d.id = ANY (%s::bigint[]) END) "
@@ -88,6 +103,7 @@ def reread(conn, brand_id=None, after_document=None, documents=None):
                  (documents, documents, brand_id, brand_id))
     read = unreadable = 0
     done = []  # the documents whose original was read again (parse issues: only these can be fixed)
+    tried = []  # and those the reader failed on: each was read with this reader
     from crawler.clock import time_up
     for document_id, sha, file_type in docs:
         if time_up():  # P24: 6 AM; what is not re-read stays open and is taken again tomorrow
@@ -103,10 +119,12 @@ def reread(conn, brand_id=None, after_document=None, documents=None):
             issues.record(conn, sha, "unreadable", {"error": str(exc), "reader said": exc.detail, "bytes": len(body)},
                           document_id)
             unreadable += 1
+            tried.append(document_id)
             continue
         page_ids = [r[0] for r in _rows(conn, "SELECT page_id FROM document_urls WHERE document_id = %s ORDER BY page_id",
                                         (document_id,))]
         done.append(document_id)
+        tried.append(document_id)
         for page_id in page_ids:
             index_page(conn, page_id, body, is_pdf=True, found=found)  # is_pdf: a document the AI tags (uploads.py)
         pages, text_pages = _rows(conn, "SELECT COUNT(*), COUNT(*) FILTER (WHERE has_text) FROM page_text WHERE page_id = %s",
@@ -120,4 +138,4 @@ def reread(conn, brand_id=None, after_document=None, documents=None):
             unreadable += 1
         if after_document:
             after_document()
-    return {"read": read, "unreadable": unreadable, "documents": done}
+    return {"read": read, "unreadable": unreadable, "documents": done, "tried": tried}

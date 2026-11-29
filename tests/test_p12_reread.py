@@ -67,6 +67,50 @@ def test_the_nightly_reread_leaves_documents_with_text_alone(world, monkeypatch)
     assert doc_id not in reread_unread(world.conn)["documents"]  # it has its text now
 
 
+def _still_failing(monkeypatch):
+    """The reader keeps failing; returns the list it adds one entry to per read."""
+    import crawler.textextract
+    from crawler.textextract import ExtractError
+    reads = []
+
+    def fail(*args, **kwargs):
+        reads.append(1)
+        raise ExtractError("could not read the PDF")
+
+    monkeypatch.setattr(crawler.textextract, "extract_pdf", fail)
+    return reads
+
+
+def test_a_pdf_the_reader_still_fails_on_is_read_again_only_after_the_reader_changes(world, monkeypatch):
+    # 2026-11-29: prod's nightly re-read took 20 of its 127 PDFs with no text every run and got text back from none in
+    # runs 55 to 61; the reader had not changed since 2026-11-12, so each read repeated the last one.
+    import crawler.textextract
+    from crawler.documents import reread_unread
+    unreadable_crawl(world, monkeypatch, "/manual.pdf")
+    reads = _still_failing(monkeypatch)
+    reread_unread(world.conn)
+    assert len(reads) == 1
+    reread_unread(world.conn)
+    assert len(reads) == 1  # the same reader: nothing new to learn
+    monkeypatch.setattr(crawler.textextract, "reader_version", lambda: "a-newer-reader")
+    reread_unread(world.conn)
+    assert len(reads) == 2  # a reader change may recover it
+
+
+def test_a_pdf_locked_with_a_password_is_never_read_again(world, monkeypatch):
+    import crawler.textextract
+    from crawler import issues
+    from crawler.documents import reread_unread
+    from crawler.textextract import NEEDS_PASSWORD
+    sha = unreadable_crawl(world, monkeypatch, "/locked.pdf")
+    doc_id = world.one("SELECT id FROM documents WHERE content_sha = %s", (sha,))[0][0]
+    issues.record(world.conn, sha, "unreadable", {"error": NEEDS_PASSWORD}, doc_id)
+    reads = _still_failing(monkeypatch)
+    monkeypatch.setattr(crawler.textextract, "reader_version", lambda: "a-newer-reader")
+    reread_unread(world.conn)
+    assert reads == []  # no code change can open it (issues.py, the user 2026-11-08)
+
+
 def test_the_same_pdf_at_two_addresses_gets_its_text_at_both(world, monkeypatch):
     from crawler.documents import reread
     sha = unreadable_crawl(world, monkeypatch, "/a.pdf", "/b.pdf")

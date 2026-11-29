@@ -265,6 +265,34 @@ def test_the_nightly_run_measures_coverage_and_fills_gaps(energystar):
     assert shown == ((3, 0, 0, "filling_gaps"),)
 
 
+def test_a_run_going_at_midnight_on_the_1st_searches_with_the_new_months_money(energystar):
+    """2026-11-29: a run kept the month it started in, so a run going at the reset made no missing-manual searches and
+    still held a brand to last month's budget until it ended (a full pass took about 15 hours)."""
+    from crawler.auto import run_auto
+    from p11support import Checker
+    from test_p14_search import BagEmbedder
+    world = energystar
+    started, after_midnight = datetime(2031, 11, 30, 23, 59), datetime(2031, 12, 1, 0, 5)
+    q(world.conn, "UPDATE brands SET discovered_at = now() WHERE id = %s", (world.brand_id,))
+    q(world.conn, "INSERT INTO ai_calls (purpose, brand_id, model, input_tokens, output_tokens, searches, is_batch, "
+                  "rejected, cost_usd, created_at) VALUES ('extract', %s, 'claude-haiku-5-5', 0, 0, 0, false, false, 60, %s)",
+      (world.brand_id, datetime(2031, 11, 30, 12, 0)))  # November: over the $50 cap and over the brand's $5
+    calls = []
+
+    def clock():  # the run starts before midnight; its brand's turn comes after it
+        calls.append(1)
+        return started if len(calls) == 1 else after_midnight
+
+    client = Searching()
+    summary = run_auto(world.conn, fetcher=world.fetcher(), ai_client=client, embedder=BagEmbedder(),
+                       link_checker=Checker(), sleep=lambda s: None, now=clock)
+    row = summary["brands"][world.brand]
+    assert row["over_budget"] is False and row["spent_this_month"] == 0
+    assert row["coverage"]["gap_searches"] == len(client.gap.searches()) == 3
+    assert q(world.conn, "SELECT DISTINCT created_at FROM ai_calls WHERE purpose = 'gapfill' AND brand_id = %s",
+             (world.brand_id,)) == ((after_midnight,),)  # booked in December
+
+
 def test_tagging_answers_that_come_back_after_the_brands_turn_count_in_its_coverage(energystar):
     """Prod run 14 (2026-11-05): Gree was measured while its 1063 manuals were still with the AI, so the admin page
     read 0% for a brand with 930 live manuals. Answers taken in later in the run update its coverage."""
