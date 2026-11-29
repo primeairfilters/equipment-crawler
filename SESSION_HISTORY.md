@@ -84,6 +84,22 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-11-29 (late night) — gap-fill's free text check: after the money check, and remembered
+
+- **Measured on prod (claude_ro):** one `_holds_text` check for a family that is not in our text
+  (`SELECT 1 FROM crawl.page_text WHERE body ~ ... LIMIT 1`; page_text 1,300 MB, 656,898 rows, no index on body)
+  passed the 10 s limit. It ran before the money check, so every brand turn with no money left still made one, and
+  a family whose text we hold (`held_text`, never stored) was checked again on every turn. Not measured: how many
+  families are held, or the full time of one check (over 10 s).
+- **Built (the user, 2026-11-29):** `gapfill._can_pay` (the money check, also used by `_search`) now comes before the
+  free check; a family found in our text is remembered in the new `crawl.gapfill_held_text` (migration
+  `0042_gapfill_held_text.sql`) and checked again after `gapfill.HELD_RECHECK` (30 days: the text may have been
+  tagged by then, or dropped). A family not found is searched next and then waits `MISS_BACKOFF`, so it is not
+  stored. $0 in AI. Tests in `test_p5_gapfill.py` (no check with no money; a held family checked once, then again
+  after 30 days), both watched fail first. Full suite: 1,355 passed.
+- Mental notes: removed the CAD/zip note (prod: no such downloads since 2026-11-15, 1,912 skipped by the rule) and the
+  flaky photo test note (fixed in 3b4797e), with the user's OK.
+
 ## 2026-11-29 (night) — three free fixes before turning runs back on
 
 The user's point: with "Run all the time" on there is no gap to deploy, so the free fixes go first. All $0 in AI;

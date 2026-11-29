@@ -32,6 +32,7 @@ WANT_MISS = "spec sheet, installation manual, service manual or owner's manual (
 MAX_TOKENS = 4000
 ASSUMED_INPUT_TOKENS = 60_000
 MISS_BACKOFF = timedelta(days=180)
+HELD_RECHECK = timedelta(days=30)  # a family found in our page text is checked again after this (2026-11-29)
 DEFAULT_CAP_USD = "50"
 # Money the nightly searches leave for tagging, all of it on the 1st and none at the month's end (the user,
 # 2026-11-29). Prod before Dec 1 2026: ~$11 to tag the 22,795 documents waiting, ~$20 a month for new ones (about
@@ -78,6 +79,20 @@ def _holds_text(conn, fam):
     """True when stored page text mentions the family, with or without stray spaces or hyphens in it."""
     pattern = r"[\s-]*".join(re.escape(c) for c in fam)
     return bool(_rows(conn, "SELECT 1 FROM page_text WHERE body ~ %s LIMIT 1", (pattern,)))
+
+
+def _held(conn, brand_id, fam, now):
+    """_holds_text, remembered for HELD_RECHECK: a family found in our text was checked again on every brand turn, and
+    one check reads all of page_text (prod 2026-11-29: 1.3 GB, over 10 s for a family that is not there). Only a found
+    family is remembered; one that is not found is searched next, and then waits MISS_BACKOFF."""
+    if _rows(conn, "SELECT 1 FROM gapfill_held_text WHERE brand_id = %s AND family = %s AND checked_at > %s",
+             (brand_id, fam, now - HELD_RECHECK)):
+        return True
+    if not _holds_text(conn, fam):
+        return False
+    _exec(conn, "INSERT INTO gapfill_held_text (brand_id, family, checked_at) VALUES (%s, %s, %s) "
+                "ON CONFLICT (brand_id, family) DO UPDATE SET checked_at = EXCLUDED.checked_at", (brand_id, fam, now))
+    return True
 
 
 def _month_bounds(now):
@@ -185,11 +200,13 @@ def _fill_brand(conn, client, brand_id, brand_name, now, cap, max_searches, afte
         if last and now - last[0][0] < MISS_BACKOFF:
             summary["backed_off"] += 1
             continue
-        if listed_family and _holds_text(conn, fam):
-            summary["held_text"] += 1
-            continue
         if state["model"] is None:
             state["model"] = ai.HAIKU if client.supports_web_search(ai.HAIKU) else ai.SONNET
+        if not _can_pay(conn, state["model"], cap, now, tagging_reserve(now)):
+            return True  # before the free check, which reads all page text (2026-11-29)
+        if listed_family and _held(conn, brand_id, fam, now):
+            summary["held_text"] += 1
+            continue
         done = _search(conn, client, state["model"], brand_id, brand_name, fam, hosts, cap, now,
                        want=WANT_ANY if listed_family else WANT_MANUAL, keep=tagging_reserve(now))
         if done is None:
@@ -217,14 +234,19 @@ def search_family(conn, client, brand_id, fam, *, now=None, cap_usd=None, purpos
     return None if done is None else done[0]
 
 
+def _can_pay(conn, model, cap, now, keep=Decimal(0)):
+    """Room under the monthly cap, less `keep` (money left for tagging), for one search at its worst."""
+    worst = ai.cost(model, input_tokens=ASSUMED_INPUT_TOKENS, output_tokens=MAX_TOKENS, searches=1)
+    reserved = Decimal(_rows(conn, "SELECT COALESCE(SUM(ai_reserved_usd), 0) FROM pages "
+                             "WHERE ai_batch_id IS NOT NULL")[0][0])
+    return ai.monthly_spend(conn, now) + reserved + worst + keep <= cap
+
+
 def _search(conn, client, model, brand_id, brand_name, fam, hosts, cap, now, purpose="gapfill", want=WANT_ANY,
             keep=Decimal(0)):
     """(documents queued, searches used) for one family, or None at the monthly cap less `keep` (money left for
     tagging)."""
-    worst = ai.cost(model, input_tokens=ASSUMED_INPUT_TOKENS, output_tokens=MAX_TOKENS, searches=1)
-    reserved = Decimal(_rows(conn, "SELECT COALESCE(SUM(ai_reserved_usd), 0) FROM pages "
-                             "WHERE ai_batch_id IS NOT NULL")[0][0])
-    if ai.monthly_spend(conn, now) + reserved + worst + keep > cap:
+    if not _can_pay(conn, model, cap, now, keep):
         return None
     query = f"{brand_name} {fam} {want}"
     reply = client.find_documents(model, brand_name, query, hosts, 1, MAX_TOKENS)

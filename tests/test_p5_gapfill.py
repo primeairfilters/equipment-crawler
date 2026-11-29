@@ -383,6 +383,45 @@ def test_a_family_we_already_hold_text_for_is_not_searched_at_all(runtime_conn):
     assert q(runtime_conn, "SELECT COUNT(*) FROM ai_calls WHERE brand_id = %s", (brand_id,))[0][0] == 0
 
 
+# 2026-11-29: the free check reads all of page_text (1.3 GB on prod, no index; one check for a family that is not there
+# passed the read-only login's 10 s). It ran before the money check, so a brand's turn with no money left still paid
+# for one, and a family whose text we hold was checked again on every turn.
+
+def _counted_text_check(monkeypatch, answer):
+    import crawler.gapfill
+    checks = []
+
+    def holds(conn, fam_):
+        checks.append(fam_)
+        return answer
+
+    monkeypatch.setattr(crawler.gapfill, "_holds_text", holds)
+    return checks
+
+
+def test_with_no_money_left_the_free_check_is_not_run(runtime_conn, monkeypatch):
+    name, brand_id = tracked(runtime_conn, [model(fam())])
+    checks = _counted_text_check(monkeypatch, False)
+    fake = FakeGapAI()
+    run(runtime_conn, fake, name, cap_usd=Decimal("0.005"))
+    assert checks == [] and fake.searches() == []
+    run(runtime_conn, fake, name, cap_usd=Decimal("25"))  # control: with money, checked and then searched
+    assert len(checks) == 1 and len(fake.searches()) == 1
+
+
+def test_a_family_whose_text_we_hold_is_checked_again_only_after_a_while(runtime_conn, monkeypatch):
+    from crawler.gapfill import HELD_RECHECK
+    f = fam("R")
+    name, brand_id = tracked(runtime_conn, [model(f)])
+    checks = _counted_text_check(monkeypatch, True)
+    fake = FakeGapAI()
+    run(runtime_conn, fake, name)
+    run(runtime_conn, fake, name, now=T0 + timedelta(days=1))
+    assert checks == [f] and fake.searches() == []  # the second turn trusted the first answer
+    run(runtime_conn, fake, name, now=T0 + HELD_RECHECK + timedelta(days=1))
+    assert checks == [f, f]  # looked at again later: the text may have been tagged, or dropped
+
+
 # ---------------------------------------------------------------- the limits
 
 def five_families(conn):
