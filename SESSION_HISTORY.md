@@ -192,8 +192,14 @@ The user asked for a fine-tooth-comb check for anything spending more AI than it
   nothing uploaded since 11-08). 636 (4.41 GB) are added uploads whose original is in the library (25 of 25 sampled
   found); 267 rejected ones exist only here: the 144 photos of technicians, the 119 book pages, 2 empty, and "Bid
   Drawings 25.MWB008-DG.pdf" twice (open parse issue: after expiry it asks for the file again); 9 are local test
-  leftovers with no prod row. **Still open:** the user applies it in the AWS console; check with
-  `get-bucket-lifecycle-configuration` (read-only) after.
+  leftovers with no prod row. **Applied by the user 2026-11-29**; read back with `get-bucket-lifecycle-configuration`
+  (claude-ro): both rules, both `inbox/` only, identical to the repo file. How: the S3 console saved rule 1 but
+  refused rule 2 ("At least one transition or expiration action needs to be defined", even with the delete-marker
+  action ticked), and one long pasted CloudShell line was broken by the copy. What worked: CloudShell, short lines
+  building `rules.json` from shell variables (each under 60 characters), then
+  `aws s3api put-bucket-lifecycle-configuration ... file://rules.json`. **Check after:** around 2026-12-02 the two
+  2026-10-31 inbox files should be gone, and around 2026-12-08/10 the Nov 6-8 batches (30 days + 1 for the
+  noncurrent version; S3 runs lifecycle about once a day).
 
 ## 2026-11-23 — LIVE_CAMERA_CIRCLE.md phase 7: owner's manuals
 
