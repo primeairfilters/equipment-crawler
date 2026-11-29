@@ -172,9 +172,16 @@ The user asked for a fine-tooth-comb check for anything spending more AI than it
   OCR) and rebuilds every document's sections, time not measured. Revisit only if real data-tag photos are seen
   losing their model number. `docchild.read_photo` already turns photos upright (`exif_transpose`).
 - **Photo uploads on prod:** 263 of 300 rejected: 144 "no readable words in it" (2026-11-06; the sample above says
-  mostly photos with no text) and 119 on 2026-11-08 with no reason, never processed by the crawler (no
-  `processed_at`, no page). Neither the crawler nor HVACApp's admin page sets 'rejected' without a reason, and no note
-  explains it: still unknown. None has a parse issue, so none is ever retried.
+  mostly photos with no text, rightly rejected) and 119 on 2026-11-08 with no reason. **The 119 were rejected on
+  purpose, explained the same day:** the user's partner uploaded one book as 119 page photos (ids 801-919, all within
+  34 s at 18:18 UTC) together with the same book merged as "Fujitsu H-Series Workbook (OCR).pdf" (upload 800). Each
+  photo would have become its own one-page document, so the user set them to 'rejected' in DBeaver as `eq_runtime`
+  before any run took them (HVACApp session 91d919b2, 2026-11-08 19:47-20:12 UTC; the admin audit log shows only the
+  120 `equipment_upload_added`). No reason was set. Lesson: an upload 'rejected' with no reason and no `processed_at`
+  was changed by hand, not by the crawler (`uploads.py:64` always sets both).
+- **The workbook PDF (upload 800) is not live yet:** added 2026-11-14 (230 pages, all with text, active brand 141),
+  but its page is still `extraction_status = 'waiting'` because the AI cap ran out on Nov 11, so no doc_type and no
+  sections. Check after Dec 1 that it was tagged and has live sections.
 - **The inbox's 30-day expiry (`aws/inbox-lifecycle.json`) was never applied** to `tracforce-equipment-docs`
   (`get-bucket-lifecycle-configuration`: none), so inbox files, test leftovers included, never expire.
 
