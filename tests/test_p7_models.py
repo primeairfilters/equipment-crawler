@@ -69,15 +69,18 @@ def test_the_answer_schema_has_a_doc_type_enum_and_a_plain_list_of_model_strings
     assert OUTPUT_SCHEMA["additionalProperties"] is False
 
 
-def test_the_default_answer_budget_is_4000_tokens_and_every_request_carries_it(runtime_conn):
+def test_the_default_answer_budget_is_16000_tokens_and_every_request_carries_it(runtime_conn):
+    # 2026-11-08: was 4000; Evapco spec sheets and a coil spreadsheet list hundreds of models and their answers were cut
+    # there (prod: 12 of 9,136 calls). The limit is part of the tagger's version (issues.version), so changing it sends
+    # cut answers for tagging again: this test makes that a deliberate change.
     from crawler.extract import DEFAULT_MAX_TOKENS
-    assert DEFAULT_MAX_TOKENS == 4000
+    assert DEFAULT_MAX_TOKENS == 16000
     name, brand_id = new_brand(runtime_conn)
     pdf_doc(runtime_conn, brand_id, [[f"Model {MODEL}"]])
     fake = FakeAI(lambda r: reply("spec_sheet", MODEL))
     settle(runtime_conn, fake, name)
     assert len(fake.requests) == 1  # the path ran
-    assert fake.requests[0].max_tokens == 4000
+    assert fake.requests[0].max_tokens == 16000
 
 
 def test_the_extractor_version_moved_on_from_2():

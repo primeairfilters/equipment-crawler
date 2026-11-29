@@ -154,10 +154,14 @@ The user asked for a fine-tooth-comb check for anything spending more AI than it
   (18 tokens with the title, under `GARBLED_MIN_TOKENS` 30) and nothing was recorded. It now prints them in 8 lines
   that fit, so the page is still garbled after OCR, the case the scan is left for. Passed 6 of 6; checked it fails
   with the once-per-reader-version check (`issue_checks`) removed. Prod: 12 garbled_text issues, all fixed, 0 open.
-- **Other test failing before these changes (checked on the old code, not touched):** `test_p7_models.py` 1 (still
-  expects the 4,000-token answer limit, 16,000 since 2026-11-08).
+- **`test_p7_models.py`'s failure, fixed the same day:** it still expected the 4,000-token answer limit (16,000 since
+  2026-11-08). It is the only test that pins the limit, which is part of the tagger's version, so it now pins 16,000.
+- **Full suite after all of the above: 1,334 passed, 2 failed, both flaky photo uploads** (below).
 - **Flaky:** `test_doc_uploads.py::test_a_photo_of_a_printed_label_becomes_a_document` failed 3 of 8 runs on the old
-  code (the OCR reads too few words from a photo with a random model code); don't read a failure of it as a break.
+  code, and `test_each_kind_of_file_is_tagged_live_and_a_search_finds_its_text[label.png]` 1 of 8 on 2896f25 (3 of 8
+  after): both OCR a photo printed with a random model code (`code()`), and some codes read badly. Don't read a
+  failure of either as a break. Not fixed: a fixed code would make them steady, but which codes OCR misreads was not
+  checked.
 
 ## 2026-11-23 — LIVE_CAMERA_CIRCLE.md phase 7: owner's manuals
 
