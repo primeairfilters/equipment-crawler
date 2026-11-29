@@ -84,6 +84,18 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-11-29 (evening) — prod parse issues after the deploy (read-only)
+
+- **Open on prod:** 118 mostly_scanned, 8 unreadable (5 PDFs PDFium can't open, "Data format error": Swegon, Carrier,
+  DoorKing x2, Daikin; 2 broken .docx; 1 .xlsx out of memory), 4 cut_at_page_limit (DEIF, 1,056 to 1,140 pages over the
+  1,000 limit), 21 needs_password, 1 retrying since Nov 14 ("Bid Drawings 25.MWB008-DG.pdf", 92 MB upload).
+- **None fixed by this session's or the last session's changes:** no reader code changed since 2026-11-12 (d10f2a5);
+  run 62 (the new code) met the same problems with the same reader version (5dcd69aa1302).
+- **`times_seen` is not a count of reads for every kind:** mostly_scanned is recorded by the nightly scan
+  (`issues.scan`), so its 2,181 counts scans. unreadable and needs_password are recorded where the file is read.
+- **Speed note (HVACApp mental_notes.md):** `documents.reread_unread` reads 20 of the 127 PDFs with no text again every
+  run, 0 recovered in runs 55 to 61, including the password-locked ones.
+
 ## 2026-11-29 (later) — which brands the missing-manual searches reach, researched before building (prod, read-only)
 
 The user wants the missing-manual searches to go first to the brands Live Camera and Breeze users ask about. Nothing
