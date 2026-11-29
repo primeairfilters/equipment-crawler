@@ -4,7 +4,14 @@
       "ID": "ClearTheUploadsInbox",
       "Status": "Enabled",
       "Filter": {"Prefix": "inbox/"},
-      "Expiration": {"Days": 30}
+      "Expiration": {"Days": 30},
+      "NoncurrentVersionExpiration": {"NoncurrentDays": 1}
+    },
+    {
+      "ID": "ClearTheUploadsInboxDeleteMarkers",
+      "Status": "Enabled",
+      "Filter": {"Prefix": "inbox/"},
+      "Expiration": {"ExpiredObjectDeleteMarker": true}
     }
   ]
 }

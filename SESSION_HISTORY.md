@@ -182,8 +182,18 @@ The user asked for a fine-tooth-comb check for anything spending more AI than it
 - **The workbook PDF (upload 800) is not live yet:** added 2026-11-14 (230 pages, all with text, active brand 141),
   but its page is still `extraction_status = 'waiting'` because the AI cap ran out on Nov 11, so no doc_type and no
   sections. Check after Dec 1 that it was tagged and has live sections.
-- **The inbox's 30-day expiry (`aws/inbox-lifecycle.json`) was never applied** to `tracforce-equipment-docs`
-  (`get-bucket-lifecycle-configuration`: none), so inbox files, test leftovers included, never expire.
+- **The inbox's 30-day expiry was never applied, and would not have deleted anything as written (looked into the same
+  day).** The crawler cannot delete (`library.read_inbox`: "the bucket's lifecycle rule clears inbox/"); the spec
+  listed "the inbox lifecycle rule (`aws/`)" as the user's to apply on 2026-10-30, and only the AWS user was done
+  (`get-bucket-lifecycle-configuration`: none). The bucket has **versioning enabled**, so `Expiration` alone only adds a
+  delete marker and keeps the file as a noncurrent version (AWS docs, read 2026-11-29). `aws/inbox-lifecycle.json` now
+  adds `NoncurrentVersionExpiration` (1 day) and a second rule for expired delete markers (it cannot share a rule with
+  `Days`). Prod inbox on 2026-11-29: 912 files, 5.08 GB (~12 cents a month), none 30 days old yet (oldest 2026-10-31,
+  nothing uploaded since 11-08). 636 (4.41 GB) are added uploads whose original is in the library (25 of 25 sampled
+  found); 267 rejected ones exist only here: the 144 photos of technicians, the 119 book pages, 2 empty, and "Bid
+  Drawings 25.MWB008-DG.pdf" twice (open parse issue: after expiry it asks for the file again); 9 are local test
+  leftovers with no prod row. **Still open:** the user applies it in the AWS console; check with
+  `get-bucket-lifecycle-configuration` (read-only) after.
 
 ## 2026-11-23 — LIVE_CAMERA_CIRCLE.md phase 7: owner's manuals
 
