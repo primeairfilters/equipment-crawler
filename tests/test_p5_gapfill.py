@@ -437,21 +437,64 @@ def test_a_breeze_miss_search_is_not_held_back_for_tagging(runtime_conn):
     assert len(fake.searches()) == 1
 
 
-def test_a_second_gap_fill_at_the_same_time_is_refused(runtime_conn):
+class _HeldGapAI(FakeGapAI):
+    """A search that waits inside find_documents until released: a gap fill that is still going."""
+
+    def __init__(self):
+        import threading
+        super().__init__()
+        self.inside, self.release = threading.Event(), threading.Event()
+
+    def find_documents(self, *args):
+        self.inside.set()
+        assert self.release.wait(30), "never released"
+        return super().find_documents(*args)
+
+
+def test_a_gap_fill_for_another_brand_going_at_the_same_time_does_not_stop_this_one(runtime_conn):
+    # Prod 2026-11-06 to 11-29: with 5 workers, 229 brand turns lost their whole coverage step to "Another gapfill is
+    # already running" (Rheem and Greenheck on Nov 22, the one day with money). Each brand has its own lock now.
+    import threading
     from crawler.gapfill import gap_fill
+    from support import connect
+    other = connect("runtime")  # its own transaction: brand B is seen only there, and rolled back at the end
+    try:
+        b_name, _ = tracked(other, [model(fam("B"))], host=f"b{uuid.uuid4().hex[:8]}.test")
+        held = _HeldGapAI()
+        worker = threading.Thread(target=lambda: gap_fill(other, held, brand=b_name, now=T0))
+        worker.start()
+        try:
+            assert held.inside.wait(30)  # brand B's gap fill is in the middle of a search
+            a_name, _ = tracked(runtime_conn, [model(fam("A"))], host=f"a{uuid.uuid4().hex[:8]}.test")
+            fake = FakeGapAI()
+            assert gap_fill(runtime_conn, fake, brand=a_name, now=T0)["searched"] == 1
+            assert len(fake.searches()) == 1
+        finally:
+            held.release.set()
+            worker.join(30)
+    finally:
+        other.rollback()
+        other.close()
+
+
+def test_a_gap_fill_for_the_same_brand_going_at_the_same_time_is_refused(runtime_conn):
+    from crawler.gapfill import gap_fill, lock_name
     from support import connect
     name, brand_id = tracked(runtime_conn, [model(fam())])
     other = connect("runtime", autocommit=True)
     try:
         with other.cursor() as cur:
-            cur.execute("SELECT pg_try_advisory_lock(hashtext('crawler-gapfill'))")
-            assert cur.fetchone()[0] is True  # the other run holds the lock
+            cur.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (lock_name(brand_id),))
+            assert cur.fetchone()[0] is True  # another gap fill for this brand holds its lock
         fake = FakeGapAI()
         with pytest.raises(RuntimeError):
             gap_fill(runtime_conn, fake, brand=name, now=T0)
         assert fake.calls == []
+        tracked(runtime_conn, [model(fam())], host="other.test")
+        gap_fill(runtime_conn, fake, now=T0)  # every brand: the busy one is skipped, the others are searched
+        assert fake.searches() and all(s[2] != name for s in fake.searches())
         with other.cursor() as cur:
-            cur.execute("SELECT pg_advisory_unlock(hashtext('crawler-gapfill'))")
+            cur.execute("SELECT pg_advisory_unlock(hashtext(%s))", (lock_name(brand_id),))
     finally:
         other.close()
     run(runtime_conn, FakeGapAI(), name)  # control: once released it runs

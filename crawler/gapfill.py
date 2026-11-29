@@ -82,13 +82,18 @@ def _month_bounds(now):
     return start, datetime(now.year + (now.month == 12), now.month % 12 + 1, 1)
 
 
+def lock_name(brand_id):
+    """One lock per brand (2026-11-29): the nightly run's workers each fill a different brand at the same time. With one
+    lock for all, prod lost 229 brand turns' coverage step to "Another gapfill is already running" from 2026-11-06 to
+    11-29. Two workers starting together may each go a few searches past MAX_SEARCHES_PER_MONTH (each counts at its
+    start); the dollar cap is read again before every search."""
+    return f"crawler-gapfill-{brand_id}"
+
+
 def gap_fill(conn, client, **kwargs):
-    if not try_lock(conn, "crawler-gapfill"):
-        raise RuntimeError("Another gapfill is already running.")
-    try:
-        return _gap_fill(conn, client, **kwargs)
-    finally:
-        unlock(conn, "crawler-gapfill")
+    """A gap fill for one brand (brand=) is refused while another is going for the same brand; for every brand, a brand
+    being filled elsewhere is skipped."""
+    return _gap_fill(conn, client, **kwargs)
 
 
 def _gap_fill(conn, client, *, brand=None, now=None, cap_usd=None, max_searches=MAX_SEARCHES_PER_MONTH, after_search=None,
@@ -96,7 +101,7 @@ def _gap_fill(conn, client, *, brand=None, now=None, cap_usd=None, max_searches=
     """limit: at most this many searches in this call (the nightly run's share, P20); the monthly cap holds too."""
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     cap = Decimal(str(cap_usd if cap_usd is not None else os.environ.get("AI_MONTHLY_CAP_USD", DEFAULT_CAP_USD)))
-    summary = {"searched": 0, "found": 0, "held_text": 0, "backed_off": 0}
+    summary = {"searched": 0, "found": 0, "held_text": 0, "backed_off": 0, "busy": 0}
 
     if brand is not None:
         brand_id = find_brand(conn, brand)
@@ -109,72 +114,89 @@ def _gap_fill(conn, client, *, brand=None, now=None, cap_usd=None, max_searches=
     start, end = _month_bounds(now)
     used = int(_rows(conn, "SELECT COALESCE(SUM(searches), 0) FROM ai_calls WHERE purpose = 'gapfill' "
                            "AND created_at >= %s AND created_at < %s", (start, end))[0][0])
-    model = None
+    state = {"used": used, "model": None}  # shared by the brands of this call: the month's searches, the model
 
     for brand_id, brand_name in brands:
-        hosts = tuple(sorted(r[0] for r in _rows(
-            conn, "SELECT host FROM brand_domains WHERE brand_id = %s AND status = 'approved'", (brand_id,))))
-        if not hosts:
+        if not try_lock(conn, lock_name(brand_id)):
+            if brand is not None:
+                raise RuntimeError(f"Another gapfill is already running for {brand_name}.")
+            summary["busy"] += 1
             continue
-        keys = [r[0] for r in _rows(
-            conn,
-            "SELECT em.model_key FROM models em WHERE em.energy_star_confirmed AND em.manufacturer_id IN "
-            "(SELECT id FROM manufacturers WHERE name_key = %s UNION "
-            " SELECT manufacturer_id FROM manufacturer_aliases WHERE alias_key = %s) "
-            "AND " + HAS_NO_DOCUMENT_SQL,
-            (alias_key(brand_name), alias_key(brand_name)))]
-        from crawler.coverage import brand_trades, in_trades
-        trades = brand_trades(conn, brand_id)
-        if trades:  # P23: only families whose ENERGY STAR category is in the brand's trades
-            listed = dict(_rows(conn, "SELECT family, min(category) FROM public_models WHERE brand_id = %s GROUP BY family",
-                                (brand_id,)))
-            keys = [k for k in keys if in_trades(listed.get(family(k)), trades)]
-        listed_families = {family(k) for k in keys}
-        found_families = {family(r[0]) for r in _rows(  # found in our documents, with no manual; in the brand's trades
-            conn,
-            "SELECT em.model_key FROM models em WHERE NOT em.energy_star_confirmed AND em.hidden_at IS NULL "
-            "AND em.manufacturer_id IN (SELECT id FROM manufacturers WHERE name_key = %s UNION "
-            " SELECT manufacturer_id FROM manufacturer_aliases WHERE alias_key = %s) "
-            "AND (cardinality(%s::text[]) = 0 OR em.trade = ANY (%s::text[])) AND " + HAS_NO_MANUAL_SQL,
-            (alias_key(brand_name), alias_key(brand_name), sorted(trades), sorted(trades)))}
-        # an ENERGY STAR model with a document but no manual (a spec sheet or brochure only) is searched for its manual
-        # too (2026-11-29: prod, 81 of 900 sampled); in the brand's trades by its listed category, as above, since
-        # ENERGY STAR rows mostly have no trade of their own (16,261 of 17,171)
-        documented = [r[0] for r in _rows(
-            conn,
-            "SELECT em.model_key FROM models em WHERE em.energy_star_confirmed AND em.hidden_at IS NULL "
-            "AND em.manufacturer_id IN (SELECT id FROM manufacturers WHERE name_key = %s UNION "
-            " SELECT manufacturer_id FROM manufacturer_aliases WHERE alias_key = %s) "
-            "AND NOT " + HAS_NO_DOCUMENT_SQL + " AND " + HAS_NO_MANUAL_SQL,
-            (alias_key(brand_name), alias_key(brand_name)))]
-        if trades:
-            documented = [k for k in documented if in_trades(listed.get(family(k)), trades)]
-        found_families |= {family(k) for k in documented}
-        work =[(f, True) for f in sorted(listed_families)] + [(f, False) for f in sorted(found_families - listed_families)]
-        for fam, listed_family in work:
-            from crawler.clock import time_up
-            if used >= max_searches or (limit is not None and summary["searched"] >= limit) or time_up():
+        try:
+            if _fill_brand(conn, client, brand_id, brand_name, now, cap, max_searches, after_search, limit, summary,
+                           state):
                 return summary
-            last = _rows(conn, "SELECT searched_at, found FROM gapfill_searches WHERE brand_id = %s AND family = %s",
-                         (brand_id, fam))
-            if last and now - last[0][0] < MISS_BACKOFF:
-                summary["backed_off"] += 1
-                continue
-            if listed_family and _holds_text(conn, fam):
-                summary["held_text"] += 1
-                continue
-            if model is None:
-                model = ai.HAIKU if client.supports_web_search(ai.HAIKU) else ai.SONNET
-            done = _search(conn, client, model, brand_id, brand_name, fam, hosts, cap, now,
-                           want=WANT_ANY if listed_family else WANT_MANUAL, keep=tagging_reserve(now))
-            if done is None:
-                return summary
-            used += done[1]
-            summary["searched"] += 1
-            summary["found"] += 1 if done[0] else 0
-            if after_search:
-                after_search()
+        finally:
+            unlock(conn, lock_name(brand_id))
     return summary
+
+
+def _fill_brand(conn, client, brand_id, brand_name, now, cap, max_searches, after_search, limit, summary, state):
+    """One brand's families, under its lock. True when this call's searches are over (the month's count, `limit`, the
+    time, the cap)."""
+    hosts = tuple(sorted(r[0] for r in _rows(
+        conn, "SELECT host FROM brand_domains WHERE brand_id = %s AND status = 'approved'", (brand_id,))))
+    if not hosts:
+        return False
+    keys = [r[0] for r in _rows(
+        conn,
+        "SELECT em.model_key FROM models em WHERE em.energy_star_confirmed AND em.manufacturer_id IN "
+        "(SELECT id FROM manufacturers WHERE name_key = %s UNION "
+        " SELECT manufacturer_id FROM manufacturer_aliases WHERE alias_key = %s) "
+        "AND " + HAS_NO_DOCUMENT_SQL,
+        (alias_key(brand_name), alias_key(brand_name)))]
+    from crawler.coverage import brand_trades, in_trades
+    trades = brand_trades(conn, brand_id)
+    if trades:  # P23: only families whose ENERGY STAR category is in the brand's trades
+        listed = dict(_rows(conn, "SELECT family, min(category) FROM public_models WHERE brand_id = %s GROUP BY family",
+                            (brand_id,)))
+        keys = [k for k in keys if in_trades(listed.get(family(k)), trades)]
+    listed_families = {family(k) for k in keys}
+    found_families = {family(r[0]) for r in _rows(  # found in our documents, with no manual; in the brand's trades
+        conn,
+        "SELECT em.model_key FROM models em WHERE NOT em.energy_star_confirmed AND em.hidden_at IS NULL "
+        "AND em.manufacturer_id IN (SELECT id FROM manufacturers WHERE name_key = %s UNION "
+        " SELECT manufacturer_id FROM manufacturer_aliases WHERE alias_key = %s) "
+        "AND (cardinality(%s::text[]) = 0 OR em.trade = ANY (%s::text[])) AND " + HAS_NO_MANUAL_SQL,
+        (alias_key(brand_name), alias_key(brand_name), sorted(trades), sorted(trades)))}
+    # an ENERGY STAR model with a document but no manual (a spec sheet or brochure only) is searched for its manual
+    # too (2026-11-29: prod, 81 of 900 sampled); in the brand's trades by its listed category, as above, since
+    # ENERGY STAR rows mostly have no trade of their own (16,261 of 17,171)
+    documented = [r[0] for r in _rows(
+        conn,
+        "SELECT em.model_key FROM models em WHERE em.energy_star_confirmed AND em.hidden_at IS NULL "
+        "AND em.manufacturer_id IN (SELECT id FROM manufacturers WHERE name_key = %s UNION "
+        " SELECT manufacturer_id FROM manufacturer_aliases WHERE alias_key = %s) "
+        "AND NOT " + HAS_NO_DOCUMENT_SQL + " AND " + HAS_NO_MANUAL_SQL,
+        (alias_key(brand_name), alias_key(brand_name)))]
+    if trades:
+        documented = [k for k in documented if in_trades(listed.get(family(k)), trades)]
+    found_families |= {family(k) for k in documented}
+    work =[(f, True) for f in sorted(listed_families)] + [(f, False) for f in sorted(found_families - listed_families)]
+    for fam, listed_family in work:
+        from crawler.clock import time_up
+        if state["used"] >= max_searches or (limit is not None and summary["searched"] >= limit) or time_up():
+            return True
+        last = _rows(conn, "SELECT searched_at, found FROM gapfill_searches WHERE brand_id = %s AND family = %s",
+                     (brand_id, fam))
+        if last and now - last[0][0] < MISS_BACKOFF:
+            summary["backed_off"] += 1
+            continue
+        if listed_family and _holds_text(conn, fam):
+            summary["held_text"] += 1
+            continue
+        if state["model"] is None:
+            state["model"] = ai.HAIKU if client.supports_web_search(ai.HAIKU) else ai.SONNET
+        done = _search(conn, client, state["model"], brand_id, brand_name, fam, hosts, cap, now,
+                       want=WANT_ANY if listed_family else WANT_MANUAL, keep=tagging_reserve(now))
+        if done is None:
+            return True
+        state["used"] += done[1]
+        summary["searched"] += 1
+        summary["found"] += 1 if done[0] else 0
+        if after_search:
+            after_search()
+    return False
 
 
 def search_family(conn, client, brand_id, fam, *, now=None, cap_usd=None, purpose="gapfill"):

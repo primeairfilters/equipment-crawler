@@ -84,6 +84,68 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-11-29 (later) — which brands the missing-manual searches reach, researched before building (prod, read-only)
+
+The user wants the missing-manual searches to go first to the brands Live Camera and Breeze users ask about. Nothing
+built yet; the options went to the user.
+
+- **Which brands users ask about (2026-11-29):**
+  - `breeze.misses`: only 2 rows ever (Carrier, Ideal; 2026-11-07 and 11-14). Too few to steer anything.
+  - The main app's own log (MariaDB `breeze_tool_calls`, tools `search_equipment_knowledge`, `live_find_unit`,
+    `live_search_equipment`, 2026-10-26 to 11-25): 84 calls from 3 companies (PrimeAirFilters 48, TODD,S A/C 19,
+    Cesar's Palace 17). By brand: Rheem/Ruud (+ "Rudd") 26, Fujitsu 12, Lennox 7, Ideal 5, Johnson Controls 5, Trane 4,
+    Carrier 3, one each for Cooper & Hunter, Gibson, Nordyne, ADP, Excel; 19 with no brand.
+  - Units in Tracforce (`unit_readings.data->manufacturer`): about 157 units with a make, in 8 companies
+    (PrimeAirFilters 113). Rheem ~50 (written 4 ways), Trane ~25 (with American Standard), Carrier 22 (one company),
+    Greenheck 6, Goodman 5, ADP 4, Lennox 3, Daikin 3.
+  - **The crawler cannot read any of the main app's data** (no MariaDB anywhere in the crawler). It sees only
+    `breeze.misses` and the admin page (`control.*`).
+  - ADP, Nordyne, Gibson, Heat Controller and Excel are not crawl brands at all.
+- **Missing-manual searches ever, by brand:** Rheem, Trane, Lennox, York, Johnson Controls, Daikin, Greenheck,
+  Mitsubishi Electric, LG: **0**. Carrier 40, Bryant 40, Ruud 23, American Standard 20, Goodman 18, Fujitsu 2.
+  Families due now (not searched in the last 180 days; found models with the trade filter, plus ENERGY STAR models
+  with no manual before their category filter, so an upper bound): Ruud 760+81, Carrier 425+113, Daikin 434+61, York
+  415+70, Goodman 344+24, Greenheck 284+9, Rheem 259+155, American Standard 247+38, Bryant 212+77, Trane 185+72,
+  Fujitsu 78+113, Lennox 26+141, Johnson Controls 0+80, Amana 0+49: about 4,750 families, ~$59 at 1.24 cents,
+  more than the 2,000 searches a month allows.
+- **How the order works today:** brand turns go oldest `last_turn_run` first, then admin priority, then id (P24).
+  All 403 brands are priority 0 except the two `[E2E]` test brands (3). Each turn does at most
+  `GAP_SEARCHES_PER_RUN` (20). Since the tagging reserve, gap-fill money comes free as a trickle (about $1 a day), and
+  each search takes it from whichever brand's turn is going, so the queue order steers only the first run after the
+  reset. The brand's own $5 a month also stops its searches (York reached $9.92 in November, $9.73 of it link check
+  from the old leak).
+- **Found: two workers collide on the gap-fill lock.** `gapfill.gap_fill` takes one lock (`crawler-gapfill`) and
+  raises "Another gapfill is already running" when another worker holds it; the whole coverage step then fails for
+  that turn (no searches, no site search, no coverage count). **229 turns of 132 brands since the 5 workers began
+  (2026-11-06)**, up to 51 a run (run 58). Among them Rheem and Greenheck on Nov 22 (run 52, the one day with money),
+  Carrier twice, Lennox twice, American Standard 3 times. **Fixed the same day (the user's go-ahead):** one lock
+  per brand (`gapfill.lock_name`), so workers on different brands never block each other. The same brand twice is
+  still refused (`./crawl gapfill --brand` beside the nightly run), and `./crawl gapfill` for every brand skips a brand
+  being filled elsewhere (`summary["busy"]`). Trade-off: two workers starting together may each go a few searches past
+  the 2,000 a month (each counts at its start); the dollar cap is read before every search. Tests in
+  `test_p5_gapfill.py`: a real gap fill for brand B held mid-search on a second connection while brand A's runs
+  (failed before with the prod error "Another gapfill is already running"), and the same brand refused (checked it
+  fails with the lock check off). Full suite: 1,336 passed, 1 failed (the known flaky EXPLAIN test in
+  `test_p14_search.py`). **Check after deploy:** no "Another gapfill is already running" lines in run reports.
+- **Why Trane made 0 searches on its Nov 5, 8 and 9 turns** while money was left ($7.58 to $26.39 spent): not checked.
+  Then only ENERGY STAR families were searched (the found-model search came on Nov 21); Trane has 185 found families
+  due now, so it does not change December.
+- **The schedule on 2026-11-29:** "Run all the time" off; the nightly window is 1:00 to 1:05 AM Pacific, so a run
+  starts at 09:00 UTC on Nov 30, before the reset, with no money. Tonight's queue starts Bohn, Bosch, Bradford White,
+  Briggs & Stratton, Broan, Bryant (6th), ... Carrier (17th): with 8 to 18 brands a night lately, Bryant and Carrier
+  would likely take their turns with no money and go to the back on Dec 1, as on Nov 22.
+- **Decided (the user, 2026-11-29): no brand priority.** "I need them all": every brand keeps its turn in the normal
+  rotation; the searches are not steered to the brands users ask about.
+- **Found, not changed: a run keeps the month it started in for some steps.** `auto._run` fixes `now` at the run's
+  start; gap-fill (`gap_fill(now=now)`, its money check and its ai_calls `created_at`), the brand's own budget
+  (`month`) and the miss sorting use it, while tagging (`extract_pass`) and the link check read the real clock. So a
+  run going at midnight UTC on Dec 1 makes no missing-manual searches and still treats York as over its $5 until it
+  ends (a full pass took about 15 hours), while tagging and the link check spend December's money at once. Avoided
+  for now by turning "Run all the time" on just after 00:00 UTC Dec 1. A fix would read the clock per step.
+- **Still open:** whether brands named by users but not crawled (ADP, Nordyne, Gibson) should be
+  added; the run's
+  fixed month above.
+
 ## 2026-11-29 — AI spending review before the Dec 1 reset (prod, read-only), and three fixes
 
 The user asked for a fine-tooth-comb check for anything spending more AI than it should before the cap resets.
