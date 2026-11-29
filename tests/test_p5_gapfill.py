@@ -168,6 +168,51 @@ def test_a_found_model_outside_the_brands_trades_is_not_searched(runtime_conn):
     assert [keep in s[3] for s in fake.searches()] == [True]
 
 
+# 2026-11-29: an ENERGY STAR model counted as covered by any document, and the found-model search skipped ENERGY STAR
+# models, so one with only a spec sheet or brochure was never searched for its manual (prod: 81 of 900 sampled).
+
+def es_listed(conn, brand_id, family_name, category):
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO public_models (brand_id, source, list_id, brand_name, model_number, model_key, family, "
+                    "category) VALUES (%s, 'energystar_index', %s, 'x', %s, %s, %s, %s)",
+                    (brand_id, uuid.uuid4().hex, model(family_name), model(family_name), family_name, category))
+
+
+def test_an_energy_star_model_with_only_a_spec_sheet_is_searched_for_its_manual(runtime_conn):
+    f = fam("E")
+    name, brand_id = tracked(runtime_conn, [model(f)])
+    found_in_docs(runtime_conn, name, model(f), "spec_sheet")  # the ENERGY STAR model's own row
+    fake = FakeGapAI()
+    run(runtime_conn, fake, name)
+    assert len(fake.searches()) == 1
+    query = fake.searches()[0][3]
+    assert f in query and "manual" in query and "spec sheet" not in query
+
+
+def test_an_energy_star_model_with_its_manual_is_not_searched(runtime_conn):
+    f = fam("E")
+    name, brand_id = tracked(runtime_conn, [model(f)])
+    found_in_docs(runtime_conn, name, model(f), "install_manual")
+    fake = FakeGapAI()
+    run(runtime_conn, fake, name)
+    assert fake.searches() == []
+
+
+def test_an_energy_star_model_with_only_a_spec_sheet_is_kept_to_the_brands_trades_by_its_listed_category(runtime_conn):
+    """ENERGY STAR rows mostly have no trade of their own (prod: 16,261 of 17,171), so their listed category decides."""
+    hvac, washer = fam("H"), fam("W")
+    name, brand_id = tracked(runtime_conn, [model(hvac), model(washer)])
+    with runtime_conn.cursor() as cur:
+        cur.execute("UPDATE brands SET trades = ARRAY['hvac'] WHERE id = %s", (brand_id,))
+    es_listed(runtime_conn, brand_id, hvac, "Central Air Conditioners and Air Source Heat Pumps")
+    es_listed(runtime_conn, brand_id, washer, "Clothes Washers")
+    found_in_docs(runtime_conn, name, model(hvac), "spec_sheet")
+    found_in_docs(runtime_conn, name, model(washer), "spec_sheet")
+    fake = FakeGapAI()
+    run(runtime_conn, fake, name)
+    assert [hvac in s[3] for s in fake.searches()] == [True]
+
+
 # ---------------------------------------------------------------- what is searched, and how
 
 def test_one_search_per_family_limited_to_the_brands_approved_hosts(runtime_conn):
@@ -196,15 +241,17 @@ def test_sonnet_is_used_when_haiku_cannot_search_the_web(runtime_conn):
     assert [s[1] for s in fake.searches()] == [SONNET]
 
 
-def test_models_that_already_have_a_document_are_not_searched(runtime_conn):
+def test_models_that_already_have_a_document_get_no_document_search_only_the_manual_one(runtime_conn):
+    from crawler.gapfill import WANT_ANY, WANT_MANUAL
     from p3support import linked_doc
     done, todo = fam("D"), fam("T")
     name, brand_id = tracked(runtime_conn, [model(done), model(todo)])
-    linked_doc(runtime_conn, name, model(done))
+    linked_doc(runtime_conn, name, model(done))  # a spec sheet: since 2026-11-29 its manual is searched for
     fake = FakeGapAI()
     run(runtime_conn, fake, name)
-    assert len(fake.searches()) == 1
-    assert todo in fake.searches()[0][3] and done not in fake.searches()[0][3]
+    queries = [s[3] for s in fake.searches()]
+    assert [q_ for q_ in queries if q_.endswith(WANT_ANY)] == [f"{name} {todo} {WANT_ANY}"]
+    assert [q_ for q_ in queries if q_.endswith(WANT_MANUAL)] == [f"{name} {done} {WANT_MANUAL}"]
 
 
 def test_a_brand_with_no_approved_host_is_not_searched(runtime_conn):

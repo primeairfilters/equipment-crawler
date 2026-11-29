@@ -1,6 +1,7 @@
 """Gap-fill: a targeted web search for ENERGY STAR models that still have no document (D15), then for models the
 crawler found in its own documents that still have no install or service manual (2026-11-21: 31,365 of 42,077 such
-models on prod were only in spec sheets, parts lists or brochures).
+models on prod were only in spec sheets, parts lists or brochures), and ENERGY STAR models whose only documents are
+such (2026-11-29).
 
 One search per model family, limited to the brand's approved hosts. ENERGY STAR families get a free check of the text
 we already hold first; a found family is in that text by definition, so it has none. At most 2,000 searches a month;
@@ -136,7 +137,20 @@ def _gap_fill(conn, client, *, brand=None, now=None, cap_usd=None, max_searches=
             " SELECT manufacturer_id FROM manufacturer_aliases WHERE alias_key = %s) "
             "AND (cardinality(%s::text[]) = 0 OR em.trade = ANY (%s::text[])) AND " + HAS_NO_MANUAL_SQL,
             (alias_key(brand_name), alias_key(brand_name), sorted(trades), sorted(trades)))}
-        work = [(f, True) for f in sorted(listed_families)] + [(f, False) for f in sorted(found_families - listed_families)]
+        # an ENERGY STAR model with a document but no manual (a spec sheet or brochure only) is searched for its manual
+        # too (2026-11-29: prod, 81 of 900 sampled); in the brand's trades by its listed category, as above, since
+        # ENERGY STAR rows mostly have no trade of their own (16,261 of 17,171)
+        documented = [r[0] for r in _rows(
+            conn,
+            "SELECT em.model_key FROM models em WHERE em.energy_star_confirmed AND em.hidden_at IS NULL "
+            "AND em.manufacturer_id IN (SELECT id FROM manufacturers WHERE name_key = %s UNION "
+            " SELECT manufacturer_id FROM manufacturer_aliases WHERE alias_key = %s) "
+            "AND NOT " + HAS_NO_DOCUMENT_SQL + " AND " + HAS_NO_MANUAL_SQL,
+            (alias_key(brand_name), alias_key(brand_name)))]
+        if trades:
+            documented = [k for k in documented if in_trades(listed.get(family(k)), trades)]
+        found_families |= {family(k) for k in documented}
+        work =[(f, True) for f in sorted(listed_families)] + [(f, False) for f in sorted(found_families - listed_families)]
         for fam, listed_family in work:
             from crawler.clock import time_up
             if used >= max_searches or (limit is not None and summary["searched"] >= limit) or time_up():

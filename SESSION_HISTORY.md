@@ -123,9 +123,25 @@ The user asked for a fine-tooth-comb check for anything spending more AI than it
     paid for again every run; `./crawl add` by hand still asks again at once. Tests in `test_p4_discover.py`.
 - **Check after Dec 1:** gap-fill searches per day should start low and rise late in the month; tagging should keep
   running past the first days (in November it stopped on Nov 11); the month should end near, not far under, $50.
-- **Tests failing before these changes (checked on the old code, not touched):** `test_p8_documents.py` 5 (a covered
-  family is still searched: the found-model search added 2026-11-21 does not apply the 5-character prefix rule, or the
-  tests are out of date; not checked which), `test_p7_models.py` 1 (still expects the 4,000-token answer limit, 16,000
+- **`test_p8_documents.py`'s 5 failures, looked into the same day:** they began with ec37154 (2026-11-21, the
+  found-model search; 10 of 10 pass on the commit before it, 5 fail on it). The tests made "coverage" with a spec sheet
+  linked to a new non-ENERGY STAR model row, and that row is now a found model with no manual, searched with the
+  WANT_MANUAL wording as decided. The ENERGY STAR rule itself still holds. The tests now look only at the ENERGY STAR
+  search (`es_searches`); checked that they still fail with the 5-character minimum changed to 4. Not a prod leak:
+  the shortest found-model key on prod is 5 characters; 5-character families were 49 of 365 searches (10 found).
+- **Gap found by it, fixed (the user, 2026-11-29):** an ENERGY STAR model counted as covered by any document
+  (HAS_NO_DOCUMENT_SQL), and the found-model search skipped ENERGY STAR models, so one whose only document is a spec
+  sheet or brochure was never searched for its manual. Prod, 3 samples of 300 of the 17,171 ENERGY STAR models: 126
+  had a document, 81 of them no install or service manual, so roughly 1,500 models (families not counted: the query
+  passes 10 s). Now `gapfill._gap_fill` adds their families to the manual search (WANT_MANUAL, no free text check:
+  they have a document), kept to the brand's trades by the listed ENERGY STAR category, because 16,261 of the 17,171
+  ENERGY STAR rows have no `trade` (a model gets one only from a document linked to its own row). One-time cost under
+  about $19 at 1.24 cents a family, from the money left after the tagging reserve. 3 tests in `test_p5_gapfill.py`;
+  `test_models_that_already_have_a_document_...` now says such a model gets the manual search, not a second
+  document search.
+- **Flaky:** `test_p14_search.py::test_the_words_way_finds_heading_words_through_the_heading_index` reads an EXPLAIN
+  plan and passed 2 of 4 runs alone on the same code (it depends on the testing database's statistics).
+- **Other tests failing before these changes (checked on the old code, not touched):** `test_p7_models.py` 1 (still expects the 4,000-token answer limit, 16,000
   since 2026-11-08), `test_p3_pdf_child.py` 3 and `test_parse_issues.py` 1 (not looked into).
 - **Flaky:** `test_doc_uploads.py::test_a_photo_of_a_printed_label_becomes_a_document` failed 3 of 8 runs on the old
   code (the OCR reads too few words from a photo with a random model code); don't read a failure of it as a break.
