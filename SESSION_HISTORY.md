@@ -113,6 +113,25 @@ like) matter far more than brand number 350.
   - **Seen on the way, not followed up:** DM80VC (Daikin furnace) counts as "has a manual" only through the One+
     thermostat guide and a vent kit sheet (`HAS_NO_MANUAL_SQL` takes any install manual naming the model), so its
     own install manual is never searched for.
+- **Models covered only by an accessory's manual, looked into the same day** (prod, per manufacturer to stay under
+  10 s; the same prefix and owner-title rules as `HAS_NO_MANUAL_SQL`, which only gap-fill uses):
+  - Of ~15,000 not-hidden models that count as "has a manual": 10,053 are covered by a manual of their own
+    `equipment_type`; 2,864 are accessories or thermostats themselves; 1,352 only by a manual of another type, mostly
+    near-synonyms the tagger mixes (ductless_mini_split / heat_pump / packaged_unit / air_conditioner), so type
+    equality is not a usable rule; 422 ENERGY STAR models have no type (385 covered by an equipment manual).
+  - **Covered only by `accessory` or `thermostat_control` manuals: 340 models, 214 families** (303 typed + 37
+    ENERGY STAR). Real gaps among them: Daikin furnaces (DM80VC, DC80VC, DC96VC... 31 models) through the One+
+    thermostat guide, Broan fans (14) through a radiation damper guide, Goodman/Daikin MBVK air handlers. Many others
+    are accessories typed as equipment (remotes BRC944B2A08 and KSACN0101AAA, a Gree power cord, controller
+    modules), or the product's own manual typed accessory (Greenheck ABD dampers' IOM, 53).
+  - Searching all 214 once: at most $2.65 (1.24 cents a family), then the 180-day wait.
+  - **Built (the user chose option A, 2026-11-29):** in `store.HAS_NO_MANUAL_SQL` a manual typed `accessory` or
+    `thermostat_control` (`store.ADD_ON_TYPES`) covers only a model of those types; a model with no type counts as a
+    unit. A free rule, used only by gap-fill. Tests in `test_p5_gapfill.py`: the 5 "should now be searched" cases
+    (a furnace or untyped model under an accessory or thermostat manual, an ENERGY STAR unit under a thermostat
+    guide) failed before it; the "still counts for its own kind" cases fail with the accessory-model exception taken
+    out. Full suite: 1,349 passed. **Check after deploy:** gap-fill searches for families like DM80VC/DC96VC
+    (Daikin), and how many of the 214 find a manual (14% before, 2026-11-22).
 
 ## 2026-11-29 (later) — which brands the missing-manual searches reach, researched before building (prod, read-only)
 

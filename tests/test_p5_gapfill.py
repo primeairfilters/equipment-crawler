@@ -144,6 +144,68 @@ def test_a_manual_that_is_also_for_the_installer_still_counts(runtime_conn, titl
     assert fake.searches() == []
 
 
+def _types(conn, key, model_type=None, doc_type_of_equipment=None):
+    """The model's own equipment_type, and that of every document linked to it."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE models SET equipment_type = %s WHERE model_key = %s", (model_type, key))
+        cur.execute("UPDATE documents SET equipment_type = %s WHERE id IN (SELECT document_id FROM document_models "
+                    "WHERE model_key = %s)", (doc_type_of_equipment, key))
+
+
+@pytest.mark.parametrize("manual_type", ["accessory", "thermostat_control"])
+@pytest.mark.parametrize("model_type", ["furnace", None])
+def test_an_accessory_or_thermostat_manual_does_not_count_as_a_units_manual(runtime_conn, manual_type, model_type):
+    # 2026-11-29 (the user: option A): prod's Daikin DM80VC furnace counted as "has a manual" only through the Daikin
+    # One+ thermostat guide and a masonry vent kit sheet, so its own install manual was never searched for. 340 models
+    # (214 families) were covered only that way. A model with no type (most ENERGY STAR rows) is a unit too.
+    f = fam("X")
+    name, brand_id = tracked(runtime_conn, [])
+    found_in_docs(runtime_conn, name, model(f), "install_manual", title="Smart Thermostat Reference Guide")
+    _types(runtime_conn, model(f), model_type, manual_type)
+    fake = FakeGapAI()
+    run(runtime_conn, fake, name)
+    assert [f in s[3] for s in fake.searches()] == [True]
+
+
+def test_an_energy_star_unit_covered_only_by_a_thermostat_manual_is_searched_for_its_manual(runtime_conn):
+    from crawler.gapfill import WANT_MANUAL
+    from p3support import linked_doc
+    f = fam("E")
+    name, brand_id = tracked(runtime_conn, [model(f)])
+    linked_doc(runtime_conn, name, model(f), "install_manual")
+    _types(runtime_conn, model(f), None, "thermostat_control")
+    fake = FakeGapAI()
+    run(runtime_conn, fake, name)
+    assert [s[3] for s in fake.searches()] == [f"{name} {f} {WANT_MANUAL}"]
+
+
+@pytest.mark.parametrize("model_type,manual_type", [("accessory", "accessory"), ("thermostat_control", "thermostat_control"),
+                                                    ("accessory", "thermostat_control"), ("furnace", "furnace"),
+                                                    ("furnace", None), (None, None)])
+def test_a_manual_still_counts_for_its_own_kind_of_model(runtime_conn, model_type, manual_type):
+    f = fam("K")
+    name, brand_id = tracked(runtime_conn, [])
+    found_in_docs(runtime_conn, name, model(f), "install_manual")
+    _types(runtime_conn, model(f), model_type, manual_type)
+    fake = FakeGapAI()
+    run(runtime_conn, fake, name)
+    assert fake.searches() == []
+
+
+def test_a_unit_with_its_own_manual_and_a_thermostat_guide_is_not_searched(runtime_conn):
+    from p3support import linked_doc
+    f = fam("B")
+    name, brand_id = tracked(runtime_conn, [])
+    found_in_docs(runtime_conn, name, model(f), "install_manual")
+    _types(runtime_conn, model(f), "furnace", "furnace")
+    guide = linked_doc(runtime_conn, name, model(f), "install_manual")
+    with runtime_conn.cursor() as cur:
+        cur.execute("UPDATE documents SET equipment_type = 'thermostat_control' WHERE id = %s", (guide,))
+    fake = FakeGapAI()
+    run(runtime_conn, fake, name)
+    assert fake.searches() == []
+
+
 def test_the_missing_manual_search_also_asks_for_the_owners_manual(runtime_conn):
     # D15: Tech Support users need the owner's ("Use & Care") manual most.
     f = fam("U")

@@ -18,6 +18,11 @@ HAS_NO_DOCUMENT_SQL = (
 # back for paid tagging). One for the owner only does not cover the model, even when it was tagged install or service
 # manual: prod 2026-11-22 had 999 such, leaving 574 families looking covered. A title that is also for the installer or
 # the technician ("Owner's Manual & Installation Instructions", 167 on prod) still covers it.
+# An accessory's or thermostat's manual covers only an accessory or thermostat (2026-11-29, the user: prod's Daikin DM80VC
+# furnace was "covered" only by the One+ thermostat guide and a vent kit sheet; 340 models, 214 families, were covered
+# only that way). A model with no type (most ENERGY STAR rows) is taken as a unit. Exact type equality is not the rule:
+# the tagger mixes near-synonyms (heat_pump / ductless_mini_split / packaged_unit), 1,352 models on prod.
+ADD_ON_TYPES = ("accessory", "thermostat_control")
 OWNER_TITLE_RE = r"(use\s*(&|and)\s*care|owner.?s?\s*(manual|guide)|user.?s?\s*(manual|guide)|homeowner)"
 INSTALLER_TITLE_RE = r"(install|service|technical|technician|repair|maintenance)"
 HAS_NO_MANUAL_SQL = (
@@ -25,7 +30,8 @@ HAS_NO_MANUAL_SQL = (
     "WHERE dm.manufacturer_id = em.manufacturer_id AND length(dm.model_key) >= 5 "
     "AND left(em.model_key, length(dm.model_key)) = dm.model_key "
     "AND d.doc_type IN ('install_manual', 'service_manual') AND d.hidden_at IS NULL "
-    f"AND NOT (coalesce(d.title, '') ~* '{OWNER_TITLE_RE}' AND coalesce(d.title, '') !~* '{INSTALLER_TITLE_RE}'))"
+    f"AND NOT (coalesce(d.title, '') ~* '{OWNER_TITLE_RE}' AND coalesce(d.title, '') !~* '{INSTALLER_TITLE_RE}') "
+    f"AND (coalesce(d.equipment_type, '') NOT IN {ADD_ON_TYPES} OR em.equipment_type IN {ADD_ON_TYPES}))"
 )
 
 ALLOWED_MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5")
