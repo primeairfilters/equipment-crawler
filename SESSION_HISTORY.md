@@ -148,8 +148,14 @@ The user asked for a fine-tooth-comb check for anything spending more AI than it
   cannot read, hence the later `pypdfium2.raw` error). The stand-in now has `chars = []`, so the real check runs.
   The tests guard the 50,000-character page cut and `page.close()` (a 37 MB manual: 1.6 GB without it, 0.2 GB with
   it), unguarded for 19 days; checked that each fails with its line removed.
-- **Other tests failing before these changes (checked on the old code, not touched):** `test_p7_models.py` 1 (still expects the 4,000-token answer limit, 16,000
-  since 2026-11-08), `test_parse_issues.py` 1 (not looked into).
+- **`test_parse_issues.py`'s failure, looked into the same day:** a stale test. It began with 405b1b6 (2026-11-11,
+  passing on bc90ad4), when the reader started dropping a garbled text layer and reading the page with OCR
+  (`textextract.garbled`). The test printed its 48 nonsense words on one line that ran off the page, so OCR read 16
+  (18 tokens with the title, under `GARBLED_MIN_TOKENS` 30) and nothing was recorded. It now prints them in 8 lines
+  that fit, so the page is still garbled after OCR, the case the scan is left for. Passed 6 of 6; checked it fails
+  with the once-per-reader-version check (`issue_checks`) removed. Prod: 12 garbled_text issues, all fixed, 0 open.
+- **Other test failing before these changes (checked on the old code, not touched):** `test_p7_models.py` 1 (still
+  expects the 4,000-token answer limit, 16,000 since 2026-11-08).
 - **Flaky:** `test_doc_uploads.py::test_a_photo_of_a_printed_label_becomes_a_document` failed 3 of 8 runs on the old
   code (the OCR reads too few words from a photo with a random model code); don't read a failure of it as a break.
 

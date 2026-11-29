@@ -133,8 +133,12 @@ def test_vietnamese_words_are_words():
 
 
 def test_a_garbled_document_is_recorded_once_per_reader_version(runtime_conn, monkeypatch):
+    # Since 2026-11-11 the reader drops a garbled text layer and reads the page with OCR (textextract.garbled), so what
+    # the scan sees is what OCR read. The nonsense is printed in lines that fit the page: one 48-word line ran off its
+    # edge and OCR read only 16 words, under GARBLED_MIN_TOKENS, so nothing was recorded.
     from crawler.issues import scan
-    body = make_pdf([[f"Manual {uuid.uuid4().hex}", GARBLE]])
+    line = " ".join(["xqzt", "brrk", "vvnm", "kjhg", "ttpq", "zzwx"])
+    body = make_pdf([[f"Manual {uuid.uuid4().hex}"] + [line] * 8])
     stored_doc(runtime_conn, body)
     scan(runtime_conn)
     scan(runtime_conn)
