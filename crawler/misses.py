@@ -212,7 +212,7 @@ def _check(conn, client, embedder, question, model, brand, now, cap_usd):
     _rows(conn, "INSERT INTO ai_calls (purpose, model, input_tokens, output_tokens, rejected, cost_usd, created_at) "
                 "VALUES ('miss_check', %s, %s, %s, %s, %s, %s)",
           (ai.HAIKU, reply.input_tokens, reply.output_tokens, reply.output is None,
-           ai.cost(ai.HAIKU, reply.input_tokens, reply.output_tokens), now))
+           ai.cost(ai.HAIKU, reply.input_tokens, reply.output_tokens, cache_read_tokens=reply.cache_read_tokens), now))
     out = reply.output if isinstance(reply.output, dict) else {}
     number = out.get("section") if isinstance(out.get("section"), int) else 0
     if out.get("answered") is True and 1 <= number <= len(hits):

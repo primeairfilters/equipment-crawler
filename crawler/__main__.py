@@ -121,7 +121,7 @@ def _discover(conn, brand):
         client = None
     if client is not None:
         try:
-            found = discover(conn, client, brand)
+            found = discover(conn, client, brand, wait_after_unusable=None)  # by hand: "run again to retry"
         finally:
             conn.commit()
         if found == "recent":

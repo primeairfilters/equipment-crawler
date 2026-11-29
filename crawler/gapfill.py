@@ -4,7 +4,9 @@ models on prod were only in spec sheets, parts lists or brochures).
 
 One search per model family, limited to the brand's approved hosts. ENERGY STAR families get a free check of the text
 we already hold first; a found family is in that text by definition, so it has none. At most 2,000 searches a month;
-a search that finds nothing is not repeated for 6 months. Nothing here commits unless the caller does.
+a search that finds nothing is not repeated for 6 months. The nightly searches leave TAGGING_RESERVE_USD for tagging,
+shrinking to nothing by the month's end; a Breeze-miss search (search_family) does not. Nothing here commits unless
+the caller does.
 """
 import os
 import re
@@ -27,6 +29,16 @@ MAX_TOKENS = 4000
 ASSUMED_INPUT_TOKENS = 60_000
 MISS_BACKOFF = timedelta(days=180)
 DEFAULT_CAP_USD = "50"
+# Money the nightly searches leave for tagging, all of it on the 1st and none at the month's end (the user,
+# 2026-11-29). Prod before Dec 1 2026: ~$11 to tag the 22,795 documents waiting, ~$20 a month for new ones (about
+# 1,500 PDFs a day at $0.00048 a request); the searches could take ~$25 (2,000 at 1.24 cents) and ran first.
+TAGGING_RESERVE_USD = Decimal("30")
+
+
+def tagging_reserve(now):
+    """The part of TAGGING_RESERVE_USD still kept at `now`: in step with the time left in the calendar month."""
+    start, end = _month_bounds(now)
+    return TAGGING_RESERVE_USD * Decimal((end - now).total_seconds()) / Decimal((end - start).total_seconds())
 
 GAP_SYSTEM = (
     "You look for official documents (spec sheets, installation manuals, data sheets) for one equipment model family "
@@ -140,7 +152,7 @@ def _gap_fill(conn, client, *, brand=None, now=None, cap_usd=None, max_searches=
             if model is None:
                 model = ai.HAIKU if client.supports_web_search(ai.HAIKU) else ai.SONNET
             done = _search(conn, client, model, brand_id, brand_name, fam, hosts, cap, now,
-                           want=WANT_ANY if listed_family else WANT_MANUAL)
+                           want=WANT_ANY if listed_family else WANT_MANUAL, keep=tagging_reserve(now))
             if done is None:
                 return summary
             used += done[1]
@@ -166,12 +178,14 @@ def search_family(conn, client, brand_id, fam, *, now=None, cap_usd=None, purpos
     return None if done is None else done[0]
 
 
-def _search(conn, client, model, brand_id, brand_name, fam, hosts, cap, now, purpose="gapfill", want=WANT_ANY):
-    """(documents queued, searches used) for one family, or None at the monthly cap."""
+def _search(conn, client, model, brand_id, brand_name, fam, hosts, cap, now, purpose="gapfill", want=WANT_ANY,
+            keep=Decimal(0)):
+    """(documents queued, searches used) for one family, or None at the monthly cap less `keep` (money left for
+    tagging)."""
     worst = ai.cost(model, input_tokens=ASSUMED_INPUT_TOKENS, output_tokens=MAX_TOKENS, searches=1)
     reserved = Decimal(_rows(conn, "SELECT COALESCE(SUM(ai_reserved_usd), 0) FROM pages "
                              "WHERE ai_batch_id IS NOT NULL")[0][0])
-    if ai.monthly_spend(conn, now) + reserved + worst > cap:
+    if ai.monthly_spend(conn, now) + reserved + worst + keep > cap:
         return None
     query = f"{brand_name} {fam} {want}"
     reply = client.find_documents(model, brand_name, query, hosts, 1, MAX_TOKENS)
@@ -182,7 +196,8 @@ def _search(conn, client, model, brand_id, brand_name, fam, hosts, cap, now, pur
           "VALUES (%s, %s, NULL, %s, %s, %s, %s, %s, %s, false, %s, %s, %s)",
           (purpose, brand_id, model, reply.input_tokens, reply.output_tokens, reply.cache_read_tokens,
            reply.cache_write_tokens, reply.searches, answer is None,
-           ai.cost(model, reply.input_tokens, reply.output_tokens, searches=reply.searches), now))
+           ai.cost(model, reply.input_tokens, reply.output_tokens, searches=reply.searches,
+                   cache_read_tokens=reply.cache_read_tokens), now))
     stored = 0
     for entry in (answer or {}).get("documents", []) if isinstance(answer, dict) and isinstance(
             answer.get("documents"), list) else []:

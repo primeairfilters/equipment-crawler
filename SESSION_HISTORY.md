@@ -84,6 +84,52 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-11-29 — AI spending review before the Dec 1 reset (prod, read-only), and three fixes
+
+The user asked for a fine-tooth-comb check for anything spending more AI than it should before the cap resets.
+
+- **No leak found since the link-check fix.** From 2026-11-22 06:00: link check 1,152 calls, tagging 3,600, gap-fill 145,
+  host check 17, embedding 998, all **0 rejected**; largest answers well under every limit (link check 757 of 1,500,
+  tagging 2,726 of 16,000). 1,025 pages were link-checked once, 44 twice (a stored AI answer is reused, `crawl.py:404`).
+- **Tagging paid twice:** 668 pages since October, about $0.55. Nearly all on 2026-10-30 (the EXTRACTOR_VERSION 4 bump)
+  and 2026-11-09 (the 16,000-token retry); 2 since Nov 10. Not a leak.
+- **The price table is right** (claude-api reference, 2026-11-29): Haiku 5.5 $0.10/$0.50, x5 above 100K prompt tokens,
+  batch half, web search 1 cent. ai_calls partitions exist through 2028-11.
+- **Found: cache reads are booked at full price** (`ai.AnthropicClient._search_reply` and `batch_results` add
+  `cache_read_input_tokens` to `input_tokens` on purpose, "never too low"). They are billed at 10%. November: link check
+  20.9M cache-read tokens, tagging 40.6M, so **$3.71 of the $50 was never spent** (about 7% of a month's paid work).
+- **Found: how Dec 1 will spend the $50.** Waiting: 243 brands never looked up (~$9 at November's 3.6 cents), 22,795
+  documents waiting for tagging (~$11 at $0.00048 a request), and the missing-manual search with up to 2,000 searches a
+  month (~$25 at 1.24 cents). The search takes 20 per brand turn (`auto.GAP_SEARCHES_PER_RUN`) and nothing else limits it
+  before 2,000: on Nov 22 it made 145 in one run and stopped only at the cap. All of it fits in one or two runs, after
+  which every paid step stops for the rest of December, as it did from Nov 11 in November. Every brand's priority is 0,
+  so the searches go to whichever brands come up next in the rotation (Nov 22: ClimateMaster, Burks, CaptiveAire, Clack,
+  Caldera Spas, Bryant, Carrier). Measured before (2026-11-22): 14% of searches led to a manual for the family.
+- **Possible, never seen:** a website lookup whose answer is unusable does not set `discovered_at` (`discover.py:137`),
+  so the brand is asked again every run (0 of 159 so far). The workers' own lookup (`auto.turn`) and `find_websites` run
+  side by side without a lock and could look up one brand twice (0 brands looked up twice so far; pennies).
+- **Speed note** (mental_notes.md): `gapfill._holds_text` scans all 1.3 GB of `page_text` per ENERGY STAR family.
+- **Built (the user's choice, 2026-11-29), each test watched fail first:**
+  - **Cached text at its real price:** `ai.cost(..., cache_read_tokens=)` prices cache reads at
+    `ai.CACHE_READ_SHARE` (Haiku 0.1x, Sonnet 0.05x); every step that logs a call passes them (link check, tagging,
+    website search, gap-fill, host check, miss check). `tests/test_cached_price.py`, 4 new rows in `test_p3_ai.py`.
+    Expect about $3.70 more real work a month. Old ai_calls rows keep their old (higher) cost.
+  - **Money kept for tagging:** the nightly missing-manual search leaves `gapfill.TAGGING_RESERVE_USD` ($30) for
+    tagging, in step with the time left in the month ($30 on the 1st, $15 mid-month, $0 at the end), so tagging and
+    the link check run all month and the searches get what is left over. Breeze-miss searches (`search_family`) are not
+    held back: they are Live Camera's own signal, with their own 10 a day. Website lookups still go first (D14).
+    Trade-off: fewer searches early in the month. Tests in `test_p5_gapfill.py`.
+  - **An unusable website lookup waits a day** (`discover.UNUSABLE_WAIT`, returns `tried_recently`) instead of being
+    paid for again every run; `./crawl add` by hand still asks again at once. Tests in `test_p4_discover.py`.
+- **Check after Dec 1:** gap-fill searches per day should start low and rise late in the month; tagging should keep
+  running past the first days (in November it stopped on Nov 11); the month should end near, not far under, $50.
+- **Tests failing before these changes (checked on the old code, not touched):** `test_p8_documents.py` 5 (a covered
+  family is still searched: the found-model search added 2026-11-21 does not apply the 5-character prefix rule, or the
+  tests are out of date; not checked which), `test_p7_models.py` 1 (still expects the 4,000-token answer limit, 16,000
+  since 2026-11-08), `test_p3_pdf_child.py` 3 and `test_parse_issues.py` 1 (not looked into).
+- **Flaky:** `test_doc_uploads.py::test_a_photo_of_a_printed_label_becomes_a_document` failed 3 of 8 runs on the old
+  code (the OCR reads too few words from a photo with a random model code); don't read a failure of it as a break.
+
 ## 2026-11-23 — LIVE_CAMERA_CIRCLE.md phase 7: owner's manuals
 
 D15 in the spec. Tech Support users need the owner's ("Use & Care") manual, and gap-fill only asked for install and

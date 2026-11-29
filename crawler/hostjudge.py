@@ -175,7 +175,7 @@ def _ask(conn, client, model, brand_id, brand, host, evidence, cap_usd, now):
     _rows(conn, "INSERT INTO ai_calls (purpose, brand_id, model, input_tokens, output_tokens, rejected, cost_usd, created_at) "
                 "VALUES ('host_check', %s, %s, %s, %s, %s, %s, %s)",
           (brand_id, model, reply.input_tokens, reply.output_tokens, output is None,
-           ai.cost(model, reply.input_tokens, reply.output_tokens), now))
+           ai.cost(model, reply.input_tokens, reply.output_tokens, cache_read_tokens=reply.cache_read_tokens), now))
     if output is None:
         return None
     return output["approve"], " ".join(str(output.get("reason") or "").split())[:300] or "no reason given"

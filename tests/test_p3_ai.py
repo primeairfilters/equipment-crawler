@@ -37,6 +37,11 @@ def dec(value):
     (SONNET, dict(input_tokens=150_000), "0.3"),
     (SONNET, dict(output_tokens=1_000_000), "10"),
     (HAIKU, dict(searches=3), "0.03"),
+    # cache reads are inside input_tokens and billed at 0.1x on Haiku 5.5, 0.05x on Sonnet 5.5 (2026-11-29)
+    (HAIKU, dict(input_tokens=100_000, cache_read_tokens=100_000), "0.001"),
+    (HAIKU, dict(input_tokens=100_000, cache_read_tokens=50_000, batch=True), "0.00275"),
+    (HAIKU, dict(input_tokens=200_000, cache_read_tokens=100_000), "0.055"),  # over 100k: the 5x card, cache too
+    (SONNET, dict(input_tokens=1_000_000, cache_read_tokens=1_000_000), "0.1"),
 ])
 def test_cost_uses_the_price_table(model, kwargs, expected):
     from crawler.ai import cost

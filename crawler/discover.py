@@ -18,6 +18,8 @@ REDO_MAX_USES = 2
 MAX_TOKENS = 8000
 ASSUMED_INPUT_TOKENS = 150_000  # worst case for the cap: search results are read as input, over the 100k price step
 REDO_AFTER = timedelta(days=90)
+# An unusable answer sets no discovered_at, so without a wait every hourly run would pay to ask again (2026-11-29)
+UNUSABLE_WAIT = timedelta(days=1)
 DEFAULT_CAP_USD = "50"
 MAX_URL_LENGTH = 2048
 
@@ -104,8 +106,10 @@ def _utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def discover(conn, client, brand_name, *, now=None, cap_usd=None):
-    """Find hosts and start URLs for a brand. Does nothing if it was done in the last 90 days or the cap is short."""
+def discover(conn, client, brand_name, *, now=None, cap_usd=None, wait_after_unusable=UNUSABLE_WAIT):
+    """Find hosts and start URLs for a brand. Does nothing if it was done in the last 90 days, the cap is short, or
+    its last answer was unusable less than wait_after_unusable ago ("tried_recently"; None asks again at once, as
+    `./crawl add` by hand does)."""
     now = now or _utcnow()
     brand_id = find_brand(conn, brand_name)
     if brand_id is None:
@@ -113,6 +117,10 @@ def discover(conn, client, brand_name, *, now=None, cap_usd=None):
     done_at = _rows(conn, "SELECT discovered_at FROM brands WHERE id = %s", (brand_id,))[0][0]
     if done_at is not None and now - done_at < REDO_AFTER:
         return "recent"
+    if wait_after_unusable is not None and _rows(
+            conn, "SELECT 1 FROM ai_calls WHERE purpose = 'discover' AND brand_id = %s AND rejected "
+                  "AND created_at > %s AND created_at <= %s LIMIT 1", (brand_id, now - wait_after_unusable, now)):
+        return "tried_recently"
 
     known = [] if done_at is None else [r[0] for r in _rows(
         conn, "SELECT host FROM brand_domains WHERE brand_id = %s ORDER BY host", (brand_id,))]
@@ -133,7 +141,8 @@ def discover(conn, client, brand_name, *, now=None, cap_usd=None):
           "VALUES ('discover', %s, NULL, %s, %s, %s, %s, %s, %s, false, %s, %s, %s)",
           (brand_id, model, reply.input_tokens, reply.output_tokens, reply.cache_read_tokens, reply.cache_write_tokens,
            reply.searches, answer is None,
-           ai.cost(model, reply.input_tokens, reply.output_tokens, searches=reply.searches, check_long=True), now))
+           ai.cost(model, reply.input_tokens, reply.output_tokens, searches=reply.searches, check_long=True,
+                   cache_read_tokens=reply.cache_read_tokens), now))
     if answer is None:
         return "unusable"
 

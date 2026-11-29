@@ -18,6 +18,9 @@ PRICES = {
     SONNET: (Decimal("2"), Decimal("10")),
     EMBED_SMALL: (Decimal("0.02"), Decimal("0")),  # OpenAI pricing page, checked 2026-10-27
 }
+# A cache read's share of the input price (claude-api pricing, read 2026-11-29). The client counts cache reads inside
+# input_tokens; logged at full price they held back $3.71 of November 2026's $50 that was never spent.
+CACHE_READ_SHARE = {HAIKU: Decimal("0.1"), SONNET: Decimal("0.05")}
 SEARCH_PRICE = Decimal("0.01")
 MILLION = Decimal(1_000_000)
 
@@ -85,12 +88,15 @@ LONG_PROMPT_TOKENS = 100_000
 LONG_PROMPT_MULTIPLIER = 5  # Haiku 5.5 bills 5x above 100k prompt tokens
 
 
-def cost(model, input_tokens=0, output_tokens=0, batch=False, searches=0, check_long=True):
-    """Dollars. An unknown model is an error: there is no fallback price."""
+def cost(model, input_tokens=0, output_tokens=0, batch=False, searches=0, check_long=True, cache_read_tokens=0):
+    """Dollars. An unknown model is an error: there is no fallback price. input_tokens is the whole prompt, cache reads
+    included (as the client logs it); cache_read_tokens of them are priced at the model's cache-read share."""
     if model not in PRICES:
         raise UnknownModel(f"no price for model {model!r}")
     price_in, price_out = PRICES[model]
-    total = (Decimal(input_tokens) * price_in + Decimal(output_tokens) * price_out) / MILLION
+    read = min(Decimal(cache_read_tokens or 0), Decimal(input_tokens))
+    billed_in = Decimal(input_tokens) - read + read * CACHE_READ_SHARE.get(model, Decimal(1))
+    total = (billed_in * price_in + Decimal(output_tokens) * price_out) / MILLION
     if check_long and model == HAIKU and input_tokens > LONG_PROMPT_TOKENS:
         total = total * LONG_PROMPT_MULTIPLIER
     if batch:

@@ -192,6 +192,41 @@ def test_an_unusable_answer_is_logged_as_rejected_stores_nothing_and_can_be_retr
     assert q(runtime_conn, "SELECT discovered_at FROM brands WHERE id = %s", (brand_id,)) == ((None,),)  # so it can be tried again
 
 
+def test_an_unusable_answer_is_not_asked_again_for_a_day(runtime_conn):
+    """2026-11-29: an unusable answer leaves discovered_at empty, so every hourly run would pay to ask again."""
+    name, brand_id = new_brand(runtime_conn)
+    fake = FakeDiscoverAI("I could not find anything useful.")
+    run_discover(runtime_conn, fake, name)
+    assert run_discover(runtime_conn, fake, name, now=T0 + timedelta(hours=1)) == "tried_recently"
+    assert run_discover(runtime_conn, fake, name, now=T0 + timedelta(hours=23)) == "tried_recently"
+    assert len(fake.discover_calls()) == 1
+    run_discover(runtime_conn, fake, name, now=T0 + timedelta(hours=25))  # a day later it is asked again
+    assert len(fake.discover_calls()) == 2
+
+
+def test_by_hand_an_unusable_answer_can_be_asked_again_at_once(runtime_conn):
+    """`./crawl add` tells the user to run it again to retry; that still works."""
+    name, brand_id = new_brand(runtime_conn)
+    fake = FakeDiscoverAI("I could not find anything useful.")
+    run_discover(runtime_conn, fake, name)
+    run_discover(runtime_conn, fake, name, now=T0 + timedelta(minutes=5), wait_after_unusable=None)
+    assert len(fake.discover_calls()) == 2
+
+
+def test_the_websites_step_goes_on_to_the_next_brand_after_one_tried_recently(runtime_conn):
+    from crawler.control import find_websites
+    first, first_id = new_brand(runtime_conn)
+    second, second_id = new_brand(runtime_conn)
+    with runtime_conn.cursor() as cur:  # only these two are due: the others in the testing database look done
+        cur.execute("UPDATE brands SET discovered_at = %s WHERE id NOT IN (%s, %s) AND discovered_at IS NULL",
+                    (T0, first_id, second_id))
+    fake = FakeDiscoverAI(lambda brand: "unusable" if brand == first else GOOD)
+    find_websites(runtime_conn, fake, now=T0, cap_usd=Decimal("25"))
+    find_websites(runtime_conn, fake, now=T0 + timedelta(hours=1), cap_usd=Decimal("25"))
+    asked = [c[2] for c in fake.discover_calls()]
+    assert asked.count(first) == 1 and asked.count(second) == 1
+
+
 # ---------------------------------------------------------------- the monthly cap
 
 def test_a_cap_below_the_worst_case_of_one_discovery_makes_no_call(runtime_conn):

@@ -138,7 +138,7 @@ def own_site(brand, host):
 def discover_brand(conn, client, brand_id, name, *, now=None, cap_usd=None, outcome=None):
     """Ask where the brand publishes and approve its own site. Returns [(host, state, reason)] for the report, and
     [host] of the hosts found that wait for the user (automatic approval off). `outcome`, a list, gets what discover
-    said ("budget", "recent", "unusable" or "found"), so a caller looking up many brands can stop at the cap."""
+    said ("budget", "recent", "tried_recently", "unusable" or "found"), so a caller looking up many brands can stop at the cap."""
     from crawler.discover import discover
     found = discover(conn, client, name, now=now, cap_usd=cap_usd)
     if outcome is not None:

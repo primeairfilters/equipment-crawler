@@ -350,6 +350,46 @@ def test_money_set_aside_for_extraction_batches_in_flight_counts_against_the_cap
     assert len(fake.searches()) == 1
 
 
+# ---------------------------------------------------------------- money kept for tagging (2026-11-29)
+
+@pytest.mark.parametrize("when,kept", [
+    (datetime(2031, 5, 1), "30"),             # the 1st: all of it
+    (datetime(2031, 5, 16, 12), "15"),        # half of May left
+    (datetime(2031, 5, 31, 23, 59, 59), "0"),  # the month is over: nothing kept
+    (datetime(2031, 2, 15), "15"),            # February is 28 days
+])
+def test_the_money_kept_for_tagging_shrinks_through_the_month(when, kept):
+    from crawler.gapfill import tagging_reserve
+    assert abs(tagging_reserve(when) - Decimal(kept)) < Decimal("0.001")
+
+
+def test_a_search_waits_while_the_money_left_is_kept_for_tagging(runtime_conn):
+    """$25 spent on the 1st leaves $25, less than the $30 kept for tagging: no search. On the 31st almost nothing is
+    kept any more, so the money left goes to searches."""
+    name, brand_id = tracked(runtime_conn, [model(fam())])
+    with runtime_conn.cursor() as cur:
+        cur.execute("INSERT INTO ai_calls (purpose, model, cost_usd, created_at) VALUES ('test', %s, 25, %s)",
+                    (HAIKU, "2031-05-01 01:00:00"))
+    fake = FakeGapAI()
+    run(runtime_conn, fake, name, cap_usd=Decimal("50"), now=datetime(2031, 5, 1, 2, 0))
+    assert fake.searches() == []
+    run(runtime_conn, fake, name, cap_usd=Decimal("50"), now=datetime(2031, 5, 31, 22, 0))
+    assert len(fake.searches()) == 1
+
+
+def test_a_breeze_miss_search_is_not_held_back_for_tagging(runtime_conn):
+    """A Breeze miss is Live Camera's own signal and has its own 10 a day (misses.SEARCHES_PER_DAY)."""
+    from crawler.gapfill import search_family
+    name, brand_id = tracked(runtime_conn, [])
+    with runtime_conn.cursor() as cur:
+        cur.execute("INSERT INTO ai_calls (purpose, model, cost_usd, created_at) VALUES ('test', %s, 25, %s)",
+                    (HAIKU, "2031-05-01 01:00:00"))
+    fake = FakeGapAI()
+    assert search_family(runtime_conn, fake, brand_id, fam(), now=datetime(2031, 5, 1, 2, 0), cap_usd=Decimal("50"),
+                         purpose="miss_search") is not None
+    assert len(fake.searches()) == 1
+
+
 def test_a_second_gap_fill_at_the_same_time_is_refused(runtime_conn):
     from crawler.gapfill import gap_fill
     from support import connect

@@ -213,7 +213,8 @@ def _log_call(conn, brand_id, page_id, model, result, now):
           "VALUES ('extract', %s, %s, %s, %s, %s, %s, %s, 0, true, %s, %s, %s)",
           (brand_id, page_id, model, result.input_tokens, result.output_tokens, result.cache_read_tokens,
            result.cache_write_tokens, rejected,
-           ai.cost(model, result.input_tokens, result.output_tokens, batch=True, check_long=True), now))
+           ai.cost(model, result.input_tokens, result.output_tokens, batch=True, check_long=True,
+                   cache_read_tokens=result.cache_read_tokens), now))
     return rejected
 
 

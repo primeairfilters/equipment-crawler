@@ -90,7 +90,8 @@ class LinkChecker:
                 "cache_write_tokens, searches, is_batch, rejected, cost_usd, created_at) "
                 "VALUES ('link_check', %s, %s, %s, %s, %s, %s, %s, 0, false, %s, %s, %s)",
                 (brand_id, page_id, self.model, reply.input_tokens, reply.output_tokens, reply.cache_read_tokens,
-                 reply.cache_write_tokens, output is None, ai.cost(self.model, reply.input_tokens, reply.output_tokens), now))
+                 reply.cache_write_tokens, output is None, ai.cost(self.model, reply.input_tokens, reply.output_tokens,
+                                                              cache_read_tokens=reply.cache_read_tokens), now))
         if output is None:
             return {}
         answers = {}
