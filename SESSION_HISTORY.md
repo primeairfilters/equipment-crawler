@@ -84,6 +84,39 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-11-30 — run 63, the first "run all the time" run after the fixes (prod, read-only)
+
+- **Run 63** started 2026-11-29 23:52 and was still going at 20:49 the next day: a full turn for every brand (113 so
+  far, C through Z and round to A). 7,809 site crawls, 3,495 pages fetched (676 PDFs), **554 new documents, no new
+  parse issues**. Re-read: 20 checks, no locked PDF read again (seen at 00:14).
+- **Money:** no AI calls since the run started, as expected. November crawler spend is $49.9998 of the $50 cap
+  (`ai.monthly_spend`); the $3.96 for embedding is on its own allowance. 622 fetched pages wait for tagging until Dec 1.
+  The run will still be going at midnight UTC, the first real test of "a run reads the month at the time".
+- **Waste found: 18.7 of the 39 worker hours went to crawls that fetched nothing.** A page that isn't due is not
+  fetched, but its stored links are walked again, once per start address (`crawl.py:127`, fresh `seen` set), and
+  pages not fetched don't count toward the 200-page limit, so only the 3-hour turn limit ends the walk. AAON's whole
+  turn (179 start addresses, 1 page fetched; 5 to 6 h a day on Nov 20, 21, 28 and 29 too) and York's whole turn (49
+  start addresses, 0 fetched) went this way. Query: `sum(finished_at-started_at) FILTER (WHERE pages_fetched=0)` on
+  `crawl.crawl_runs` since the run's start. Written up in the HVACApp mental notes; not fixed.
+- **Where the walk's time goes (dug into the same day):**
+  - **Repeat walks.** A recursive query over `page_links` from each start page (depth-limited, through fetched pages
+    with a crawl decision) gives what one full pass walks. Over all 403 active brands that's 62.2 M link rows, or
+    6.9 M if each page were walked once per brand turn (9× fewer). AAON: 27,196 page visits over 665 distinct pages,
+    4.5 M link rows against 44,473 (100×). York 13×, American Standard 10×, Hansgrohe 15×, Carrier 8×, Rheem 4.7×,
+    Lennox 4.4×.
+  - **Per link, about 2.5 ms on prod.** AAON's Nov 30 turn walked 166 start pages, 4.3 M link rows in 10,799 s.
+  - **Database round trips.** A local benchmark (20 start pages to the same 30 pages of 70 links, crawled, then
+    walked again with nothing due) made 0 requests and 130,444 queries, about 3 per link: the `_row` lookup, the
+    `_link` insert of a link already stored, and an UPDATE writing the same decision or `beyond_depth` again. 39 of
+    the 47 s (profiled) were spent waiting on Postgres. Prod's `pages` table shows 82.7 M row updates for 275,190 rows.
+  - **AI cost: none to speak of.** Since the 2026-11-22 link-check fix: 1,152 link checks, 41 re-asks of a page
+    already asked (about $0.006).
+- **Reading prod while a run is going:** a worker's crawl rows can sit in an open transaction until its brand's turn
+  ends. At 20:47 the read-only login saw 1 AAON crawl row (started 17:48, not finished); at 20:49, after the turn
+  limit, it saw all 179. `pg_stat_user_tables` counters also stood still for 75 s while two workers held open write
+  transactions (`pg_locks`). A crawl that looks stuck may just be uncommitted; `control.crawl_workers` shows which
+  brand each worker is on.
+
 ## 2026-11-29 (late night) — gap-fill's free text check: after the money check, and remembered
 
 - **Measured on prod (claude_ro):** one `_holds_text` check for a family that is not in our text
