@@ -120,6 +120,9 @@ each test watched fail first. Full suite: 1,353 passed.
   at the current version, 15 none. After deploy each is read once more (20 a run), then left until the reader
   changes. Prod's runs already write `issue_checks` (37,968 garbled_text rows, latest 2026-11-29 23:13). Tests in
   `test_p12_reread.py`. Not measured: the time it saves per run.
+  **Seen working on prod (run 63, 2026-11-30 00:13 UTC):** 20 `issue_checks` 'reread' rows at reader 5dcd69aa1302,
+  none of them a locked PDF, and no locked PDF read again this run; 86 left, so about 5 more runs, then none until
+  the reader changes. Mental note removed.
 - **Still open:** approving `literature.nordyne.com` for Nortek and Mammoth (known host, not approved, 0 pages;
   `./crawl ok literature.nordyne.com --brand "Nortek"`, the same with `--brand "Mammoth"`).
 
