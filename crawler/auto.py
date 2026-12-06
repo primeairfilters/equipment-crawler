@@ -4,8 +4,8 @@ One pass for every active brand, highest admin-page priority first, with nobody 
 0. The admin page's brands (control.brands) are read: new ones linked, pauses, budgets and switches copied (P19). A
    brand never discovered and with no start address (one typed on the page) is asked about once and its own site
    approved (crawler/control.py). Documents uploaded on the page are taken in (crawler/uploads.py, D84).
-1. Crawl: sitemaps, then pages that are new or due again (rechecks, failed pages whose wait is over), up to
-   AUTO_MAX_PAGES per start address.
+1. Crawl: sitemaps, then the brand's work list from `pages`: new PDFs, new pages, then rechecks and failed pages whose
+   wait is over, until the turn ends (CRAWLER_WORK_LIST.md).
 2. AI tagging: submit, then poll every poll_seconds until the brand's answers are collected or wait_seconds pass
    (what is still out is collected by the next run).
 2b. Coverage (P20, crawler/coverage.py): the public model list once a month, gap-fill web searches and the site's
@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 LOCK_KEY = 7_316_002_017  # pg advisory lock: one `auto` run at a time
-AUTO_MAX_PAGES = 200  # per start address, per night
+AUTO_MAX_PAGES = None  # no page cap: a brand's turn ends at TURN_LIMIT or when its list is empty (CRAWLER_WORK_LIST.md D4)
 WAIT_SECONDS = 2 * 3600  # how long a run waits for the AI's tagging answers
 POLL_SECONDS = 300
 CRAWL_WORKERS = 5  # brands crawled at once (user 2026-11-06); each site still gets one request at a time (fetch.py)
@@ -195,7 +195,7 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
             step(f"finding where {name} publishes", lambda: _discover(conn, ai_client, brand_id, name, summary))
         step(f"judging hosts for {name}", lambda: _hosts(conn, ai_client, brand_id, name, over, summary))
         crawled = step(f"crawling {name}", lambda: _crawl(conn, fetcher, name, max_pages,
-                                                          None if over else link_checker, commit))
+                                                          None if over else link_checker, commit, run_id))
         if crawled:
             row.update({k: crawled.get(k, 0) for k in ("fetched", "not_modified", "failed", "refused")})
         names[brand_id] = name
@@ -484,12 +484,13 @@ def _workers(n, connect, make_fetcher, conn, commit, work, summary):
     return wait
 
 
-def _crawl(conn, fetcher, name, max_pages, link_checker, commit):
+def _crawl(conn, fetcher, name, max_pages, link_checker, commit, run_id=None):
     from crawler.crawl import run
     from crawler.sitemaps import read_sitemaps
     read_sitemaps(conn, fetcher, name)
     commit()
-    return run(conn, fetcher, brand=name, max_pages=max_pages, after_page=commit, link_checker=link_checker)
+    return run(conn, fetcher, brand=name, max_pages=max_pages, after_page=commit, link_checker=link_checker,
+               run_id=run_id)
 
 
 def _tag(conn, client, name, commit):

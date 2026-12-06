@@ -161,11 +161,12 @@ def test_the_page_cap_per_start_url_is_exact(world):
     assert paths(world)[0] == "/start"
     assert one(world, "SELECT COUNT(*) FROM pages WHERE brand_id = %s AND fetched_at IS NOT NULL",
                (world.brand_id,))[0][0] == 5
-    assert one(world, "SELECT COUNT(*) FROM pages WHERE brand_id = %s AND fetch_state = 'over_limit'",
-               (world.brand_id,))[0][0] == 8  # the rest are recorded, not fetched (P11)
+    assert one(world, "SELECT COUNT(*) FROM pages WHERE brand_id = %s AND fetch_state = 'queued'",
+               (world.brand_id,))[0][0] == 8  # the rest wait on the work list (CRAWLER_WORK_LIST.md D4; was over_limit)
 
 
-def test_the_cap_is_counted_per_start_url_not_per_brand(world):
+def test_the_cap_is_counted_for_the_brand_not_per_start_url(world):
+    # CRAWLER_WORK_LIST.md D4 (2026-12-06): a manual --max-pages caps the brand's turn; it was per start address
     start(world, "/s1")
     start(world, "/s2")
     for s, tag in (("/s1", "a"), ("/s2", "b")):
@@ -175,9 +176,8 @@ def test_the_cap_is_counted_per_start_url_not_per_brand(world):
             serve(world, p)
     crawl(world, max_pages=3)
     seen = paths(world)
-    assert len(seen) == 6
-    assert len([p for p in seen if p.startswith(("/s1", "/a"))]) == 3
-    assert len([p for p in seen if p.startswith(("/s2", "/b"))]) == 3
+    assert len(seen) == 3
+    assert seen[:2] == ["/s1", "/s2"]  # both start pages first: new pages at the most steps go first
 
 
 def test_a_pdf_is_fetched_but_not_searched_for_links(world):

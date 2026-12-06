@@ -94,7 +94,7 @@ def build_parser():
     run = sub.add_parser("run", help="fetch pages")
     run.add_argument("--brand")
     run.add_argument("--max-pages", type=_positive, default=2000,
-                     help="stop each start address after this many pages (default 2000; small for a test run)")
+                     help="stop each brand's turn after this many pages (default 2000; small for a test run)")
     sub.add_parser("energystar", help="pull the ENERGY STAR heat pump and AC list (about once a month)")
     gap = sub.add_parser("gapfill", help="search for documents for ENERGY STAR models that have no document yet")
     gap.add_argument("brand", nargs="?")
@@ -164,8 +164,6 @@ def _plural(n, word):
 def _missed_lines(row):
     """What the crawl did not reach and why, so 'no manual' can be told apart from 'stopped looking' (D59)."""
     lines = []
-    if row.get("starts_at_limit"):
-        lines.append(f"{_plural(row['starts_at_limit'], 'start address')} hit the page limit")
     if row.get("pdf_links_beyond_depth"):
         lines.append(f"{_plural(row['pdf_links_beyond_depth'], 'PDF link')} beyond depth")
     if row.get("waiting_for_ai"):

@@ -41,7 +41,7 @@ def test_a_long_turn_stops_at_its_limit_and_the_other_brands_still_get_their_tur
     monkeypatch.setattr(auto, "TURN_LIMIT", timedelta(seconds=1))
     crawled = []
 
-    def crawl(conn, fetcher, name, max_pages, link_checker, commit):
+    def crawl(conn, fetcher, name, max_pages, link_checker, commit, run_id=None):
         crawled.append(name)
         if name == names[0]:  # a brand that would crawl forever without a limit
             until = time.monotonic() + 30
@@ -66,7 +66,7 @@ def test_a_worker_stuck_past_its_limit_is_left_behind_and_the_run_finishes(world
     monkeypatch.setattr(auto, "STUCK_GRACE", timedelta(seconds=1))
     release = threading.Event()
 
-    def crawl(conn, fetcher, name, max_pages, link_checker, commit):
+    def crawl(conn, fetcher, name, max_pages, link_checker, commit, run_id=None):
         if name == names[0]:
             release.wait(60)  # blocked the way prod's was: no time_up() check, no timeout
         return {}

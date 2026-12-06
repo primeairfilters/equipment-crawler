@@ -142,12 +142,15 @@ def set_keyword(conn, keyword, effect, *, brand=None, active=True, note=None):
         _exec(conn, "INSERT INTO crawl_keywords (keyword, effect, brand_id, source, note) VALUES (%s, %s, %s, 'user', %s) "
                     "ON CONFLICT ON CONSTRAINT crawl_keywords_one_rule DO UPDATE SET active = true, effect = EXCLUDED.effect, "
                     "note = COALESCE(EXCLUDED.note, crawl_keywords.note)", (keyword, effect, brand_id, note))
-        return keyword
-    with conn.cursor() as cur:
-        cur.execute("UPDATE crawl_keywords SET active = false WHERE keyword = %s AND effect = %s AND host IS NULL "
-                    "AND brand_id IS NOT DISTINCT FROM %s", (keyword, effect, brand_id))
-        if not cur.rowcount:
-            raise UnknownTarget(f"No {effect} keyword {keyword}" + (f" for {brand}." if brand else "."))
+    else:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE crawl_keywords SET active = false WHERE keyword = %s AND effect = %s AND host IS NULL "
+                        "AND brand_id IS NOT DISTINCT FROM %s", (keyword, effect, brand_id))
+            if not cur.rowcount:
+                raise UnknownTarget(f"No {effect} keyword {keyword}" + (f" for {brand}." if brand else "."))
+    # CRAWLER_WORK_LIST.md D2: the stored links the keyword reaches are decided again now (the brand, or every brand)
+    from crawler.crawl import redecide
+    redecide(conn, brand_id)
     return keyword
 
 
@@ -213,7 +216,7 @@ def status(conn):
         "(SELECT COUNT(*) FROM pages p WHERE p.brand_id = b.id AND p.fetched_at IS NOT NULL "
         " AND p.http_status < 400 AND p.fail_count = 0), "
         "(SELECT COUNT(*) FROM pages p WHERE p.brand_id = b.id AND p.fetched_at IS NULL "
-        " AND p.http_status IS NULL AND p.fail_count = 0 AND p.fetch_state = 'queued'), "
+        " AND p.http_status IS NULL AND p.fail_count = 0 AND p.fetch_state IN ('queued', 'over_limit')), "
         "(SELECT COUNT(*) FROM pages p WHERE p.brand_id = b.id AND (p.http_status >= 400 OR p.fail_count > 0)), "
         "(SELECT COUNT(DISTINCT dm.model_id) FROM pages p JOIN document_urls du ON du.page_id = p.id "
         " JOIN document_models dm ON dm.document_id = du.document_id WHERE p.brand_id = b.id), "
@@ -230,9 +233,6 @@ def status(conn):
             "JOIN document_urls du ON du.page_id = p.id JOIN documents d ON d.id = du.document_id "
             "JOIN brands b ON b.id = p.brand_id WHERE b.name = %s", (row["brand"],))[0])
         brand_id = find_brand(conn, row["brand"])
-        row["starts_at_limit"] = int(_rows(
-            conn, "SELECT COUNT(*) FROM (SELECT DISTINCT ON (start_url_id) limit_hit FROM crawl_runs WHERE brand_id = %s "
-                  "ORDER BY start_url_id, started_at DESC) last WHERE limit_hit", (brand_id,))[0][0])
         row["pdf_links_beyond_depth"] = int(_rows(
             conn, "SELECT COUNT(*) FROM pages WHERE brand_id = %s AND fetch_state = 'beyond_depth' "
                   "AND split_part(lower(url), '?', 1) LIKE '%%.pdf'", (brand_id,))[0][0])

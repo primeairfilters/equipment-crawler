@@ -133,9 +133,9 @@ def test_status_says_how_many_pages_no_text_was_read_from_not_needing_ocr(runtim
 
 
 def test_status_spells_the_plural_of_address():
-    from crawler.__main__ import _missed_lines
-    assert _missed_lines({"starts_at_limit": 2}) == ["2 start addresses hit the page limit"]
-    assert _missed_lines({"starts_at_limit": 1}) == ["1 start address hit the page limit"]
+    from crawler.__main__ import _plural  # the page-limit line went with the per-start limit (CRAWLER_WORK_LIST.md D4)
+    assert _plural(2, "start address") == "2 start addresses"
+    assert _plural(1, "start address") == "1 start address"
 
 
 # ---------------------------------------------------------------- headings from the text layer (mental notes)

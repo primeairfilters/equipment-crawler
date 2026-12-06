@@ -51,7 +51,9 @@ HOST_SCHEMA = {
 
 # a PDF the crawl can reach: within its start address's depth (Ruud's /endeavor/ start has depth 1, so PDFs two links
 # away were recorded but could never be fetched, approved or not)
-REACHABLE = ("p.depth <= COALESCE((SELECT s.depth FROM start_urls s WHERE s.id = p.start_url_id), 3)")
+# CRAWLER_WORK_LIST.md D9: a page's steps left (the most any start allows); rows from before read as their recording
+# start's depth minus the page's
+REACHABLE = ("COALESCE(p.steps_left, COALESCE((SELECT s.depth FROM start_urls s WHERE s.id = p.start_url_id), 3) - p.depth) >= 0")
 
 
 def _rows(conn, sql, args=()):

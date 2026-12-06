@@ -101,8 +101,6 @@ def test_status_shows_what_was_missed_and_why(runtime_conn):
         cur.execute("INSERT INTO start_urls (brand_id, url, url_sha, found_by) VALUES (%s, 'http://s.test/', 'x', 'user') "
                     "RETURNING id", (brand_id,))
         start_id = cur.fetchone()[0]
-        cur.execute("INSERT INTO crawl_runs (started_at, brand_id, start_url_id, limit_hit, links_left) "
-                    "VALUES (now(), %s, %s, true, 40)", (brand_id, start_id))
         for n, (url, fetch_state, reason) in enumerate([
                 ("http://s.test/a.pdf", "beyond_depth", None), ("http://s.test/b.pdf", "beyond_depth", None),
                 ("http://s.test/c", "beyond_depth", None), ("http://s.test/blog/1", "skipped_keyword", "skip keyword 'blog'"),
@@ -111,13 +109,15 @@ def test_status_shows_what_was_missed_and_why(runtime_conn):
                         "VALUES (%s, %s, %s, %s, %s, %s)", (brand_id, host_id, url, f"sha{n}", fetch_state, reason))
         cur.execute("INSERT INTO keyword_suggestions (brand_id, keyword, times) VALUES (%s, 'careers', 3)", (brand_id,))
     row = [r for r in status(runtime_conn) if r["brand"] == name][0]
-    assert row["starts_at_limit"] == 1 and row["pdf_links_beyond_depth"] == 2 and row["waiting_for_ai"] == 1
+    # CRAWLER_WORK_LIST.md D4: no per-start page limit any more, so no "start addresses hit the page limit" line
+    assert "starts_at_limit" not in row and start_id
+    assert row["pdf_links_beyond_depth"] == 2 and row["waiting_for_ai"] == 1
     assert row["keyword_skips"] == {"skip keyword 'blog'": 2}
     assert row["suggested_keywords"] == ["careers"]
     code, out, _ = cli(runtime_conn, "status")
     line = [ln for ln in out.splitlines() if name in ln][0]
     detail = out.split(line, 1)[1]
-    assert "1 start address hit the page limit" in detail
+    assert "hit the page limit" not in detail  # the per-start limit is gone (CRAWLER_WORK_LIST.md D4)
     assert "2 PDF links beyond depth" in detail
     assert "1 link waiting for the AI" in detail
     assert "skip keyword 'blog': 2" in detail

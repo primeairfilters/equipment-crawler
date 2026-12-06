@@ -11,6 +11,9 @@ from urllib.parse import unquote, urlsplit
 
 KEYWORD = re.compile(r"^[a-z0-9][a-z0-9_-]*\*?$")
 LEARN_AFTER = 5  # matching AI answers for one host's folder before a rule decides it for free
+# Bump with any change to decide() or its word lists: the next run decides every stored rule decision again once
+# (CRAWLER_WORK_LIST.md D2; the old walk did that on every pass, the work list only when this moves).
+RULES_VERSION = 1
 
 _MODEL_CODE = re.compile(r"(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*\d)[a-z0-9]{2,}(?:-?[a-z0-9]+)*")
 _GOOD_TEXT = re.compile(

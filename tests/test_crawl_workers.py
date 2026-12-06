@@ -68,7 +68,7 @@ def test_five_brands_are_crawled_at_once_each_once_and_their_pdfs_are_read_one_a
 
     monkeypatch.setattr(textextract.subprocess, "Popen", Child)
 
-    def crawl(conn, fetcher, name, max_pages, link_checker, commit):
+    def crawl(conn, fetcher, name, max_pages, link_checker, commit, run_id=None):
         with crawls:
             crawled.append(name)
             textextract._run_child(b"%PDF", ["1", "layout"], 30, 1)
@@ -138,7 +138,7 @@ def test_each_worker_shows_the_brand_it_is_crawling_and_no_brand_once_it_is_done
     names = more_brands(world, 5)
     seen = []
 
-    def crawl(conn, fetcher, name, max_pages, link_checker, commit):
+    def crawl(conn, fetcher, name, max_pages, link_checker, commit, run_id=None):
         seen.append((name, [b for (b,) in q(conn, "SELECT brand FROM control.crawl_workers WHERE brand IS NOT NULL")]))
         return {}
 
@@ -170,7 +170,7 @@ def test_the_workers_start_crawling_while_the_start_of_the_run_is_still_going(wo
     crawling = threading.Event()
     seen = {}
 
-    def crawl(conn, fetcher, name, max_pages, link_checker, commit):
+    def crawl(conn, fetcher, name, max_pages, link_checker, commit, run_id=None):
         crawling.set()
         return {}
 

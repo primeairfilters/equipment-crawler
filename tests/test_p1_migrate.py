@@ -16,7 +16,7 @@ MIGRATIONS = ROOT / "migrations"
 EXPECTED_TABLES = {
     ("crawl", "schema_migrations"),
     ("crawl", "brands"), ("crawl", "brand_domains"), ("crawl", "start_urls"), ("crawl", "hosts"),
-    ("crawl", "pages"), ("crawl", "page_text"), ("crawl", "page_links"), ("crawl", "crawl_runs"),
+    ("crawl", "pages"), ("crawl", "page_text"), ("crawl", "page_links"), ("crawl", "crawl_runs"), ("crawl", "brand_turns"), ("crawl", "rules_applied"),
     ("crawl", "crawl_keywords"), ("crawl", "ai_calls"), ("crawl", "gapfill_searches"), ("crawl", "es_rows"),
     ("crawl", "es_state"), ("crawl", "files"), ("crawl", "document_urls"), ("crawl", "keyword_suggestions"),
     ("kb", "manufacturers"), ("kb", "manufacturer_aliases"), ("kb", "models"), ("kb", "documents"),

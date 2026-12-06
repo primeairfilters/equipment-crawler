@@ -1,8 +1,9 @@
-"""run: crawl each active brand's start addresses, inside the limits, and record every link and why it was or
-wasn't fetched (D57-D62).
+"""run: crawl each active brand, inside the limits, and record every link and why it was or wasn't fetched (D57-D62).
 
-Per start address: its own depth (default 3) and page limit. Pages are taken shallowest first, so each is walked at
-its smallest depth; within a depth, PDFs go first, then links the rules like, then the rest.
+Since 2026-12-06 (CRAWLER_WORK_LIST.md) a brand's turn takes its work from `pages` (_BrandTurn, at the end of this
+file): new PDFs, then new pages, then rechecks, and links are followed only on pages fetched in the turn, each page
+keeping the most steps any start address allows (its depth). Feed start addresses keep the per-start walk
+(_StartCrawl): pages taken shallowest first; within a depth, PDFs go first, then links the rules like, then the rest.
 Every link is kept in page_links with its text. A link past the depth or the limit, or skipped by a keyword, a rule,
 the AI or the user, is recorded with that reason and never requested. Links the rules are unsure about go to the AI
 link check, one call per page; with no AI (no key, or the cap reached) they wait as ask_ai. Every original is kept in
@@ -104,7 +105,10 @@ def _rows(conn, sql, args=()):
         return cur.fetchall() if cur.description else []
 
 
-def run(conn, fetcher, *, brand=None, max_pages=2000, after_page=None, link_checker=None):
+def run(conn, fetcher, *, brand=None, max_pages=2000, after_page=None, link_checker=None, run_id=None):
+    """Each active brand's turn (CRAWLER_WORK_LIST.md): its work comes from `pages`, and links are followed only on pages
+    fetched in the turn. max_pages caps the brand's turn (None: no cap, the automatic run's 3-hour turn ends it). Feed
+    start addresses (JSON document APIs) keep the walk below, start by start."""
     summary = {"fetched": 0, "not_modified": 0, "failed": 0, "refused": 0}
     if brand is not None:
         brand_id = find_brand(conn, brand)
@@ -114,16 +118,17 @@ def run(conn, fetcher, *, brand=None, max_pages=2000, after_page=None, link_chec
     else:
         brands = _rows(conn, "SELECT id FROM brands WHERE status = 'active' ORDER BY id")
 
+    apply_rules_version(conn)
     for (brand_id,) in brands:
         keywords = load_keywords(conn, brand_id)
-        starts = _rows(conn, "SELECT id, url, depth, kind FROM start_urls WHERE brand_id = %s AND status = 'active' "
-                             "ORDER BY id", (brand_id,))
-        for start_id, url, depth, kind in starts:
-            if not _active(conn, brand_id, start_id):
-                break  # stopped during the run
-            # each start walks its own tree; a page another start already read this run is not due, so costs no request
-            _StartCrawl(conn, fetcher, brand_id, start_id, url, depth, kind, keywords, set(), link_checker, max_pages,
-                        after_page, summary).go()
+        _BrandTurn(conn, fetcher, brand_id, keywords, link_checker, max_pages, after_page, summary, run_id).go()
+        feeds = _rows(conn, "SELECT id, url, depth, kind FROM start_urls WHERE brand_id = %s AND status = 'active' "
+                            "AND kind = 'feed' ORDER BY id", (brand_id,))
+        for start_id, url, depth, kind in feeds:
+            if not _active(conn, brand_id, start_id) or time_up():
+                break
+            _StartCrawl(conn, fetcher, brand_id, start_id, url, depth, kind, keywords, set(), link_checker,
+                        max_pages or 2000, after_page, summary).go()
     return summary
 
 
@@ -469,3 +474,379 @@ class _StartCrawl:
                              (folder, effect, self.brand_id, host, f"learned from {votes[verdict]} AI answers"))
                 if made:  # a rule the user switched off stays off
                     self.keywords.append(Keyword(folder, effect, host, "learned"))
+                    self._learned(host, folder)
+
+    def _learned(self, host, folder):
+        """A folder rule was just made: the stored links it covers are decided again now (CRAWLER_WORK_LIST.md D2)."""
+        redecide(self.conn, self.brand_id, host=host, folder=folder)
+
+
+# ------------------------------------------------------------ the work list (CRAWLER_WORK_LIST.md, locked 2026-12-06)
+#
+# The walk above rebuilt each turn's work by walking every known page from every start address (prod run 63: 18.7 of 39
+# worker hours fetched nothing; `pages` had 88.9 M row updates). A brand's turn now takes its work from `pages` and
+# follows links only on pages it fetches. The walk's other jobs are done where they happen instead: a rule change, a
+# rules-code change and a host approval decide the stored rows they reach at once (D2), and each page keeps "steps
+# left", the most link-steps any start address still allows below it (D9).
+
+RELINK, NEW_PDF, NEW_PAGE, RECHECK, REFUSED = -1, 0, 1, 2, 3  # D10: new PDFs, new pages, then rechecks
+
+
+def _steps_ok(steps, url):
+    """Links are followed while steps are left, and a PDF one step past (a dead end linked from a page already read)."""
+    return steps is not None and (steps >= 0 or (steps == -1 and is_pdf_link(url)))
+
+
+def _brand_active(conn, brand_id):
+    return bool(_rows(conn, "SELECT 1 FROM brands WHERE id = %s AND status = 'active'", (brand_id,)))
+
+
+def apply_rules_version(conn):
+    """D2: when crawler/rules.py's RULES_VERSION moves, every stored rule decision is made again, once. The row update
+    is the claim: of several workers starting together, one does it."""
+    from crawler.rules import RULES_VERSION
+    if _rows(conn, "UPDATE rules_applied SET rules_version = %s WHERE id = 1 AND rules_version <> %s RETURNING 1",
+             (RULES_VERSION, RULES_VERSION)):
+        redecide(conn)
+
+
+def redecide(conn, brand_id=None, *, host=None, folder=None):
+    """D2: decide again the stored links a rule change can reach: one host folder (a learned rule), a brand, or every
+    brand. Only rows the rules decided or nobody decided yet; the user's and the AI's verdicts stand. Returns the rows
+    that are now waiting to be fetched: (id, url, steps, depth, parent_id, start_url_id)."""
+    now_waiting = []
+    brands = [brand_id] if brand_id is not None else [r[0] for r in _rows(conn, "SELECT id FROM brands ORDER BY id")]
+    for bid in brands:
+        keywords = load_keywords(conn, bid)
+        starts = {r[0] for r in _rows(conn, "SELECT url_sha FROM start_urls WHERE brand_id = %s AND status = 'active'",
+                                      (bid,))}
+        sql = ("SELECT p.id, p.url, p.fetch_state, p.decision, p.fetched_at IS NOT NULL, l.link_text, "
+               "COALESCE(p.steps_left, COALESCE(s.depth, 3) - p.depth), p.depth, p.parent_id, p.start_url_id "
+               "FROM pages p LEFT JOIN start_urls s ON s.id = p.start_url_id "
+               "LEFT JOIN page_links l ON l.from_page_id = p.parent_id AND l.to_page_id = p.id "
+               "WHERE p.brand_id = %s AND p.start_url_id IS NOT NULL "
+               "AND (p.decided_by = 'rule' OR (p.decided_by IS NULL AND p.fetch_state IN ('queued', 'over_limit', 'ask_ai')))")
+        args = [bid]
+        if host is not None:
+            sql += " AND p.host_id = (SELECT id FROM hosts WHERE host = %s)"
+            args.append(host)
+        for row_id, url, state, stored, fetched, text, steps, depth, parent_id, start_id in _rows(conn, sql, args):
+            if folder is not None and parent_folder(url) != folder:
+                continue
+            if any(_sha(form) in starts for form in _spellings(url)):
+                decision = Decision("crawl", "a start address", "rule")
+            else:
+                decision = decide(url, text, keywords=keywords)
+            if decision.verdict == "unsure":
+                if not fetched and state != "ask_ai":
+                    _rows(conn, "UPDATE pages SET fetch_state = 'ask_ai', decision = NULL, decided_by = NULL, "
+                                "decision_reason = NULL WHERE id = %s", (row_id,))
+                continue
+            verdict = "crawl" if decision.verdict == "crawl" else "skip"
+            reason = (decision.reason or "")[:500] or None
+            if fetched:  # a page read before keeps fetch_state 'fetched'; the decision still rules its recheck
+                if stored != verdict:
+                    _rows(conn, "UPDATE pages SET decision = %s, decided_by = %s, decision_reason = %s WHERE id = %s",
+                          (verdict, decision.by, reason, row_id))
+                continue
+            if verdict == "crawl":
+                target = state if state in ("queued", "over_limit", "failed", "refused") else (
+                    "queued" if _steps_ok(steps, url) else "beyond_depth")
+            else:
+                target = decision.state
+            if stored != verdict or state != target:
+                _rows(conn, "UPDATE pages SET decision = %s, decided_by = %s, decision_reason = %s, fetch_state = %s "
+                            "WHERE id = %s", (verdict, decision.by, reason, target, row_id))
+                if target == "queued":
+                    now_waiting.append((row_id, url, steps, depth, parent_id, start_id))
+    return now_waiting
+
+
+class _BrandTurn(_StartCrawl):
+    """One brand's turn: what `pages` says is waiting, in D10's order, until the turn ends or the list is empty."""
+
+    def __init__(self, conn, fetcher, brand_id, keywords, link_checker, max_pages, after_page, summary, run_id=None):
+        self.conn, self.fetcher, self.brand_id, self.start_id = conn, fetcher, brand_id, None
+        self.start_url, self.max_depth, self.kind, self.prefix = None, None, "page", None
+        self.keywords, self.seen, self.link_checker = keywords, set(), link_checker
+        self.max_pages, self.after_page, self.summary, self.run_id = max_pages, after_page, summary, run_id
+        self.approved = fetcher._approved(brand_id)
+        self.starts = {r[0] for r in _rows(conn, "SELECT url_sha FROM start_urls WHERE brand_id = %s AND status = 'active'",
+                                           (brand_id,))}
+        self._limits()
+        self.heap, self.order = [], 0
+        self.search_hosts = set()
+        self.child_steps, self.child_depth = 0, 1
+
+    # ------------------------------------------------------------ the list
+
+    def _put(self, group, rank, preference, url, steps, depth, parent_id, start_id, relink_id=None):
+        self.order += 1
+        heapq.heappush(self.heap, (group, rank, preference, self.order, url, steps, depth, parent_id, start_id, relink_id))
+
+    def _put_waiting(self, url, steps, depth, parent_id, start_id, fetched, refused=False, preferred=False):
+        if fetched:
+            self._put(RECHECK, 0, 0, url, steps, depth, parent_id, start_id)
+        elif refused:
+            self._put(REFUSED, 0, 0, url, steps, depth, parent_id, start_id)
+        elif is_pdf_link(url):
+            self._put(NEW_PDF, -steps, 0, url, steps, depth, parent_id, start_id)
+        else:
+            self._put(NEW_PAGE, -steps, 0 if preferred else 1, url, steps, depth, parent_id, start_id)
+
+    def _load(self):
+        now = self.fetcher.now()
+        # every active start address whose page is due, whatever its row says, at its start's depth (D3 details)
+        for start_id, url, depth, page_id, next_check, fetched, steps in _rows(
+                self.conn, "SELECT s.id, s.url, s.depth, p.id, p.next_check_at, p.fetched_at IS NOT NULL, "
+                           "COALESCE(p.steps_left, COALESCE(rs.depth, 3) - p.depth) "
+                           "FROM start_urls s LEFT JOIN pages p ON p.brand_id = s.brand_id AND p.url_sha = s.url_sha "
+                           "LEFT JOIN start_urls rs ON rs.id = p.start_url_id "
+                           "WHERE s.brand_id = %s AND s.status = 'active' AND s.kind = 'page' ORDER BY s.id",
+                (self.brand_id,)):
+            url = urldefrag(url)[0]
+            due = next_check is None or next_check <= now
+            if page_id is not None and (steps is None or steps < depth):
+                _rows(self.conn, "UPDATE pages SET steps_left = %s WHERE id = %s", (depth, page_id))
+                if not due:  # D3: a known page that became a start, or a start made deeper: its links once more
+                    self._put(RELINK, 0, 0, url, depth, 0, None, start_id, page_id)
+            if due:
+                self._put_waiting(url, depth, 0, None, start_id, bool(fetched))
+        # what is waiting: new pages, due rechecks, retries, and links back in reach (D1, D9)
+        for row_id, url, depth, fetched, state, decided_by, decision, steps, start_id, parent_id in _rows(
+                self.conn,
+                "SELECT p.id, p.url, p.depth, p.fetched_at IS NOT NULL, p.fetch_state, p.decided_by, p.decision, "
+                "COALESCE(p.steps_left, COALESCE(s.depth, 3) - p.depth), p.start_url_id, p.parent_id "
+                "FROM pages p JOIN start_urls s ON s.id = p.start_url_id "
+                "WHERE p.brand_id = %s AND s.status = 'active' AND s.kind = 'page' AND p.decision IS DISTINCT FROM 'skip' AND ("
+                " p.fetch_state IN ('queued', 'over_limit')"
+                " OR (p.fetch_state IN ('failed', 'refused') AND (p.next_check_at IS NULL OR p.next_check_at <= %s))"
+                " OR (p.fetch_state = 'fetched' AND p.next_check_at <= %s)"
+                " OR (p.fetch_state = 'beyond_depth' AND (COALESCE(p.steps_left, COALESCE(s.depth, 3) - p.depth) >= 0"
+                "  OR (COALESCE(p.steps_left, COALESCE(s.depth, 3) - p.depth) = -1"
+                "      AND split_part(lower(p.url), '?', 1) LIKE '%%.pdf'))))"
+                " ORDER BY p.next_check_at NULLS FIRST, p.id",
+                (self.brand_id, now, now)):
+            if not _steps_ok(steps, url) or not in_scope(url, self.approved) or self._held_back(url, row_id):
+                continue
+            if state == "beyond_depth":  # back in reach: decided like any link now
+                if not self._judge_back(row_id, url, parent_id):
+                    continue
+            self._put_waiting(url, steps, depth, parent_id, start_id, bool(fetched), refused=state == "refused",
+                              preferred=decided_by == "rule" and decision == "crawl")
+
+    def _judge_back(self, row_id, url, parent_id):
+        """A row left beyond the depth that is in reach again: the rules decide it, as the walk would have."""
+        if is_pdf_link(url):
+            decision = Decision("crawl", "a PDF", "rule")
+        else:
+            text = _rows(self.conn, "SELECT link_text FROM page_links WHERE from_page_id = %s AND to_page_id = %s",
+                         (parent_id, row_id))
+            decision = decide(url, text[0][0] if text else None, keywords=self.keywords)
+        if decision.verdict == "unsure":
+            _rows(self.conn, "UPDATE pages SET fetch_state = 'ask_ai' WHERE id = %s", (row_id,))
+            return False
+        self._set(row_id, False, decision, "queued" if decision.verdict == "crawl" else decision.state)
+        return decision.verdict == "crawl"
+
+    def _release_held(self):
+        """A host approved (by the AI host judge before this turn, by you, or a trial topped up): its PDFs held as out of
+        scope join the list (the walk used to find them). Returns the rows released."""
+        released = []
+        for row_id, url, steps, depth, parent_id, start_id in _rows(
+                self.conn, "SELECT p.id, p.url, COALESCE(p.steps_left, COALESCE(s.depth, 3) - p.depth), p.depth, "
+                           "p.parent_id, p.start_url_id FROM pages p JOIN start_urls s ON s.id = p.start_url_id "
+                           "WHERE p.brand_id = %s AND s.status = 'active' AND s.kind = 'page' "
+                           "AND p.fetch_state = 'out_of_scope' ORDER BY p.id",
+                (self.brand_id,)):
+            if in_scope(url, self.approved) and not self._held_back(url, row_id):
+                ok = _steps_ok(steps, url)
+                _rows(self.conn, "UPDATE pages SET fetch_state = %s WHERE id = %s", ("queued" if ok else "beyond_depth", row_id))
+                if ok:
+                    released.append((row_id, url, steps, depth, parent_id, start_id))
+        return released
+
+    def _ask_waiting(self):
+        """D6: links waiting for the AI link check are asked now, grouped by the page that links them, under the same
+        money limits; the walk only asked when it passed that page."""
+        if self.link_checker is None:
+            return
+        groups = {}
+        for row_id, url, parent_id, parent_url, text, steps in _rows(
+                self.conn, "SELECT p.id, p.url, p.parent_id, f.url, l.link_text, "
+                           "COALESCE(p.steps_left, COALESCE(s.depth, 3) - p.depth) FROM pages p "
+                           "JOIN start_urls s ON s.id = p.start_url_id JOIN pages f ON f.id = p.parent_id "
+                           "LEFT JOIN page_links l ON l.from_page_id = p.parent_id AND l.to_page_id = p.id "
+                           "WHERE p.brand_id = %s AND s.status = 'active' AND s.kind = 'page' AND p.fetch_state = 'ask_ai' "
+                           "ORDER BY p.parent_id, p.id", (self.brand_id,)):
+            if _steps_ok(steps, url):
+                groups.setdefault((parent_id, parent_url), []).append((url, text, row_id, False, steps))
+        for (parent_id, parent_url), rows in groups.items():
+            if time_up():
+                break
+            title = _rows(self.conn, "SELECT title FROM page_text WHERE page_id = %s AND page_number = 1", (parent_id,))
+            context = {"url": parent_url, "title": (title[0][0] or "") if title else "", "heading": "", "article": False}
+            self.child_steps = max(r[4] for r in rows)
+            self._ask(parent_id, self.child_steps, [r[:4] for r in rows], context)
+
+    # ------------------------------------------------------------ the turn
+
+    def go(self):
+        started = self.fetcher.now()
+        turn_id = _rows(self.conn, "INSERT INTO brand_turns (run_id, brand_id, started_at) VALUES (%s, %s, %s) "
+                                   "RETURNING id", (self.run_id, self.brand_id, started))[0][0]
+        self._release_held()
+        self._ask_waiting()
+        self._load()
+        fetched = 0
+        while self.heap:
+            item = heapq.heappop(self.heap)
+            url, steps, depth, parent_id, start_id, relink_id = item[4:]
+            if relink_id is None:
+                if _seen_key(url) in self.seen:
+                    continue
+                if self.max_pages is not None and fetched >= self.max_pages:
+                    break
+            if not _brand_active(self.conn, self.brand_id) or time_up():
+                break
+            if self._newly_approved():
+                heapq.heappush(self.heap, item)  # judged again after the PDFs that came into scope
+                continue
+            if relink_id is None:
+                self.seen.add(_seen_key(url))
+            fetched += self._take(url, steps, depth, parent_id, start_id, relink_id)
+        waiting = _rows(self.conn, "SELECT COUNT(*) FROM pages p JOIN start_urls s ON s.id = p.start_url_id "
+                                   "WHERE p.brand_id = %s AND s.status = 'active' AND p.fetch_state IN ('queued', 'over_limit') "
+                                   "AND p.decision IS DISTINCT FROM 'skip'", (self.brand_id,))[0][0]
+        _rows(self.conn, "UPDATE brand_turns SET finished_at = %s, pages_fetched = %s, pages_waiting = %s WHERE id = %s",
+              (self.fetcher.now(), fetched, waiting, turn_id))
+
+    def _take(self, url, steps, depth, parent_id, start_id, relink_id):
+        self.start_id = start_id
+        self.child_steps, self.child_depth = steps - 1, (depth or 0) + 1
+        if relink_id is not None:  # a known page that gained steps: its stored links, nothing fetched
+            links = self._known_children(relink_id)
+            if links:
+                title = _rows(self.conn, "SELECT title FROM page_text WHERE page_id = %s AND page_number = 1", (relink_id,))
+                context = {"url": url, "title": (title[0][0] or "") if title else "", "heading": "", "article": False}
+                self._children(relink_id, self.child_depth, links, context, "page")
+            return 0
+        if not self.fetcher.due_info(self.brand_id, url)[0]:
+            return 0  # read under another spelling earlier in the turn
+        attempted = self._visit(url, depth or 0, parent_id, "page")
+        _rows(self.conn, "UPDATE pages SET steps_left = %s WHERE brand_id = %s AND url_sha = %s "
+                         "AND (steps_left IS NULL OR steps_left < %s)", (steps, self.brand_id, _sha(url), steps))
+        return attempted
+
+    def _newly_approved(self):
+        approved = self.fetcher._approved(self.brand_id)
+        if set(approved) <= set(self.approved):
+            return False
+        self.approved = approved
+        self._limits()
+        released = self._release_held()
+        for row_id, url, steps, depth, parent_id, start_id in released:
+            self._put_waiting(url, steps, depth, parent_id, start_id, False)
+        return bool(released)
+
+    # ------------------------------------------------------------ links of a fetched page
+
+    def _row(self, url, depth, parent_id, state="queued"):
+        """As the walk's, plus the row's steps left and next check; a new row gets this link's steps."""
+        found = _rows(self.conn, "SELECT p.id, p.fetch_state, p.decision, p.decided_by, p.fetched_at IS NOT NULL, p.url, "
+                                 "COALESCE(p.steps_left, COALESCE(s.depth, 3) - p.depth), p.next_check_at FROM pages p "
+                                 "LEFT JOIN start_urls s ON s.id = p.start_url_id "
+                                 "WHERE p.brand_id = %s AND p.url_sha = ANY (%s) ORDER BY p.fetched_at IS NULL, p.id",
+                      (self.brand_id, [_sha(c) for c in _spellings(url)]))
+        if found:
+            return found[0]
+        host_id = self.fetcher._host_row(normalize_host(urlsplit(url).hostname or ""))["id"]
+        return _rows(self.conn,
+                     "INSERT INTO pages (brand_id, host_id, start_url_id, parent_id, url, url_sha, depth, fetch_state, "
+                     "steps_left) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                     "ON CONFLICT (brand_id, url_sha) DO UPDATE SET url = pages.url "
+                     "RETURNING id, fetch_state, decision, decided_by, fetched_at IS NOT NULL, url, steps_left, next_check_at",
+                     (self.brand_id, host_id, self.start_id, parent_id, url, _sha(url), depth, state, self.child_steps))[0]
+
+    def _raise(self, row, steps):
+        """D9: a row's steps only go up. True when they did."""
+        if row[6] is not None and steps <= row[6]:
+            return False
+        _rows(self.conn, "UPDATE pages SET steps_left = %s WHERE id = %s", (steps, row[0]))
+        return True
+
+    def _children(self, from_id, depth, links, context, from_kind):
+        steps, now = self.child_steps, self.fetcher.now()
+        unsure, first_text = [], {}
+        for url, text in links:
+            first_text.setdefault(_seen_key(url), (url, text))
+        for url, text in first_text.values():
+            if not in_scope(url, self.approved):
+                if is_pdf_link(url):
+                    try:
+                        row = self._row(url, depth, from_id, state="out_of_scope")
+                    except ValueError:
+                        continue  # an address with no usable host name: nothing to record
+                    self._link(from_id, row[0], text)
+                    self._raise(row, steps)
+                continue
+            if self._held_back(url):  # a web page of a PDF-only host, or a PDF of a host on trial
+                if not is_pdf_link(url):
+                    continue
+                row = self._row(url, depth, from_id, state="out_of_scope")
+                if self._held_back(url, row[0]):  # not one of the trial's PDFs: it waits, still out of scope
+                    self._link(from_id, row[0], text)
+                    self._raise(row, steps)
+                    continue
+            row = self._row(url, depth, from_id)
+            row_id, state, stored_decision, decided_by, fetched, url, _, next_check = row
+            self._link(from_id, row_id, text)
+            rose = self._raise(row, steps)
+            if _seen_key(url) in self.seen:
+                continue
+            if not _steps_ok(steps, url):
+                if not fetched and state in ("queued", "over_limit", "ask_ai"):
+                    _rows(self.conn, "UPDATE pages SET fetch_state = 'beyond_depth' WHERE id = %s", (row_id,))
+                continue
+            if decided_by == "user":
+                decision = Decision(stored_decision, "your verdict", "user", "skipped_user")
+            elif any(_sha(form) in self.starts for form in _spellings(url)):
+                decision = Decision("crawl", "a start address", "rule")
+            elif is_not_document(url):  # before a stored AI yes, which would keep it retried for weeks
+                decision = decide(url, text, keywords=self.keywords)
+            elif decided_by == "ai" and stored_decision:
+                decision = Decision(stored_decision, None, "ai", "skipped_ai")
+            else:
+                decision = decide(url, text, keywords=self.keywords, page_is_article=context.get("article", False))
+            if decision.verdict == "unsure":
+                unsure.append((url, text, row_id, fetched))
+                continue
+            crawl = decision.verdict == "crawl"
+            target = "queued" if crawl else decision.state
+            changed = (stored_decision != ("crawl" if crawl else "skip") or decided_by != decision.by
+                       or (not fetched and state != target and not (state in ("failed", "over_limit") and crawl)))
+            if changed and (decision.reason is not None or decision.by != "ai"):  # a write that changes nothing is not made
+                self._set(row_id, fetched, decision, target)
+            if crawl:
+                if fetched and next_check is not None and next_check > now:
+                    if rose:  # a known page that gained steps: its links once more, nothing fetched (D9)
+                        self._put(RELINK, 0, 0, url, steps, depth, from_id, self.start_id, row_id)
+                    continue
+                self._put_waiting(url, steps, depth, from_id, self.start_id, fetched, preferred=decision.preferred)
+        if unsure:
+            self._ask(from_id, steps, unsure, context)
+
+    def _enqueue(self, url, steps, from_id, kind, decision):
+        """A link the AI said yes to (the walk's _ask calls this with the child's steps in place of a depth)."""
+        found = _rows(self.conn, "SELECT fetched_at IS NOT NULL, next_check_at, start_url_id, depth FROM pages "
+                                 "WHERE brand_id = %s AND url_sha = %s", (self.brand_id, _sha(url)))
+        fetched, next_check, start_id, depth = found[0] if found else (False, None, self.start_id, self.child_depth)
+        if fetched and next_check is not None and next_check > self.fetcher.now():
+            return
+        # the row's own start address: links asked from the list are taken before any page of the turn sets one
+        self._put_waiting(url, steps, depth, from_id, start_id or self.start_id, fetched, preferred=decision.preferred)
+
+    def _learned(self, host, folder):
+        for row_id, url, steps, depth, parent_id, start_id in redecide(self.conn, self.brand_id, host=host, folder=folder):
+            if _steps_ok(steps, url) and in_scope(url, self.approved) and not self._held_back(url, row_id):
+                self._put_waiting(url, steps, depth, parent_id, start_id, False, preferred=True)

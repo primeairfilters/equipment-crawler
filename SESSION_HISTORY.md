@@ -84,6 +84,75 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-12-06 (later) — the work list is built (CRAWLER_WORK_LIST.md phases 1 and 2, local; not deployed)
+
+- **What changed:** `crawl.run()` gives each brand one turn (`_BrandTurn`, end of `crawl.py`) that loads its work from
+  `pages`: every active start address whose page is due, then waiting rows (`queued`, `over_limit`, retry-ready
+  `failed`/`refused`, due rechecks, `beyond_depth` rows back in reach), in D10's order (new PDFs, new pages, rechecks,
+  refused). Links are followed only on pages fetched in the turn. Feed start addresses keep the old per-start walk.
+- **The walk's other jobs, now where they happen:** `redecide()` re-decides stored rule decisions when a learned rule is
+  made (`_learned`), when `set_keyword` changes a keyword (`brands.py`), and once when `rules.RULES_VERSION` moves
+  (`apply_rules_version`, claimed by one worker through `crawl.rules_applied`); host approvals release held PDFs at the
+  start of each turn (`_release_held`); `ask_ai` links are asked from the list (`_ask_waiting`); "steps left" per page
+  (`pages.steps_left`, D9) replaces the per-start depth, and a known page that gains steps has its stored links read once
+  (a RELINK item; each row can only rise a few times).
+- **Also:** writes that change nothing are skipped in the turn's link handling; the automatic run has no page cap
+  (`AUTO_MAX_PAGES = None`); `--max-pages` caps the brand's turn; turns are recorded in `crawl.brand_turns`
+  (`crawl_runs` keeps its history); the host judge's `REACHABLE` reads steps left; `./crawl status` lost "start
+  addresses hit the page limit" and its "waiting" count now includes `over_limit`. Migration `0043_work_list.sql`
+  (additive), applied locally to both databases.
+- **Measured (local benchmark, rebuilt from the 2026-11-30 description, not kept):** 20 start pages to the same 30
+  pages of 70 links, crawled, then crawled again an hour later with nothing due: old walk 124,922 queries in 188.6 s,
+  work list 13 queries in under 0.01 s, 0 requests both ways.
+- **Tests:** `tests/test_work_list.py` (16: 8 failed against the old walk for the expected reasons, 7 guard behaviour
+  the walk already had, 1 watched fail with its fix taken out); 36 test files that run the crawl loop or touch the changed code: 680 passed. Expectations
+  changed only where D4/D8 meant it (per-start cap and `over_limit` → brand cap and `queued`; `crawl_runs` →
+  `brand_turns`; the status line), plus fake `_crawl`s taking the new `run_id`. The other 46 test files were not run.
+- **Self-review fixes before calling it done:** a link the AI said yes to from the list kept no start address (its
+  pages would never have been listed; test added, watched fail with the fix removed); `beyond_depth` web pages one
+  step past were loaded every turn only to be dropped (SQL now leaves them out); feed rows kept off the list.
+- **Prod, not done yet:** deploy after run 68 ends (`./deploy.sh` refuses during a run). The first turn after the
+  deploy re-decides every stored rule decision once (276,586 rows on 2026-12-06; estimated a minute or two, not
+  measured on prod) while other workers wait on the `rules_applied` row. Then phase 3: hours fetching nothing,
+  pages fetched per worker hour, `pages` updates per day, CPU credits and surplus charges, per-brand fetched counts
+  against run 68.
+
+## 2026-12-06 — deeper dive on the walk of known pages, before choosing a fix (prod, read-only)
+
+- **Run 68** (started 2026-12-04 16:12, still going): 7,175 site crawls, 55,573 pages fetched in 225.9 worker hours,
+  only 11.3 h in crawls that fetched nothing (5%, against 48% in run 63). 270 of 403 active brands reached so far. With
+  a backlog to fetch, busy brands are held by the 10 s gap per site (`fetch.py:36`): Navien 964 pages in its 3 h turn,
+  about 11 s a page. 85.6% of a brand's fetches in run 68 came from its busiest site (53,035 fetches, 184 brands), so
+  overlapping the gaps of a brand's other sites would gain at most about 14%.
+- **The backlog the walk exists to reach:** `crawl.pages` now holds 6,429 fetched pages due for their 30-day recheck,
+  but 84,292 pages already decided "crawl" and never fetched: 15,191 `queued` and 69,101 `over_limit` (depth 2: 23,958,
+  depth 3: 41,535; most in Hayward 11,397, Mammoth 11,169, Legrand 7,370, IKEA 6,994). Each turn reaches them again only
+  by re-walking the known tree from every start address. 201 crawls in run 68 hit the 200-page limit with 178,053 links
+  left.
+- **What the walk costs the database:** `pg_stat_user_tables` (never reset): `pages` 88.9 M row updates for 437 K
+  inserts, only 8.0 M of them HOT (9%), so 91% rewrite index entries; 3.66 billion index scans on `pages`, 1.04 billion
+  on `page_links`. Most of that is the walk's lookup, link re-insert and same-decision UPDATE (2026-11-30 benchmark: 3
+  queries per link).
+- **The server pays for it:** prod is a t3.medium (2 vCPU, burstable, `unlimited` credits). CPU averaged 38–66% (peaks
+  100%) since run 68 started; the CPU credit balance has been 0 since 2026-12-04 16:00 UTC, and AWS charged 598 surplus
+  credits on Dec 5 (58.9 on Dec 4, 0 on Nov 30–Dec 3). That CPU is shared with the Tracforce app. Not split yet: how
+  much is Postgres versus PDF reading and Python.
+- **Options weighed (none built yet):** (A) one walked-list per brand per run (depth-aware) + skip writes that change
+  nothing: about 9× fewer link visits and about a third of the queries per link, keeps every behaviour. (B) take each
+  turn's work straight from `pages` (due rechecks, `queued`, `over_limit`, retry-ready `failed`, `ask_ai`) and only
+  walk the links of pages actually fetched; the walk's other job, re-deciding stored links when the rules change (822
+  learned rules were added the week of 2026-11-30), then needs its own path. Hybrid: B every turn, plus a full walk of a
+  brand only when its rules changed since its last walk or 30 days passed, with A's savings on that walk. More workers
+  (`auto.py:38`, 5) would crawl more brands at once, but the CPU is already past its baseline.
+- **What a fetch is worth (run 68, since 2026-12-04 16:12):** PDFs 15,627 fetched, 15,376 became documents (98%); web
+  pages 37,960 fetched, 1,193 became documents (3%), so a web page is worth its links. Newest 1,500 web pages fetched
+  (mostly first fetches): 725 (48%) link to at least one PDF (depth 1: 289/652, depth 2: 404/820). Oldest 1,500
+  (mostly 30-day rechecks): 29 (1.9%) gained a PDF link first seen in run 68, 0 of 345 at depth 3+. The waiting backlog
+  is 24,442 PDFs (19,891 `over_limit` + 4,551 `queued`, nearly all rule-decided) and 59,966 web pages. Today's heap
+  is depth first, so a depth-3 PDF waits behind depth-2 web pages and is the first thing the 200 limit cuts.
+- **Spec:** `HVACApp/Obsidian Tracforce/CRAWLER_WORK_LIST.md`, locked 2026-12-06 (D1–D10): the turn's work comes from
+  `pages`, known pages that aren't due are not walked; first fetches before rechecks; "steps left" per page.
+
 ## 2026-11-30 — run 63, the first "run all the time" run after the fixes (prod, read-only)
 
 - **Run 63** started 2026-11-29 23:52 and was still going at 20:49 the next day: a full turn for every brand (113 so

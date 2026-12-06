@@ -131,7 +131,9 @@ def test_a_drawing_the_link_check_once_said_yes_to_is_not_fetched_again(world):
     assert state(world, "/zone/unit.dwg")[:2] == ("skipped_rule", "rule")
 
 
-def test_links_past_the_page_limit_are_recorded_and_the_run_says_so(world):
+def test_links_past_the_page_limit_are_recorded_and_the_turn_says_so(world):
+    # CRAWLER_WORK_LIST.md D4/D8 (2026-12-06): what the cap leaves waits on the work list as 'queued' (was over_limit),
+    # and the turn is recorded in brand_turns (was crawl_runs, per start address)
     sid = start(world)
     links = [f"/p{n}" for n in range(8)]
     serve(world, "/start", *links)
@@ -140,10 +142,10 @@ def test_links_past_the_page_limit_are_recorded_and_the_run_says_so(world):
     crawl(world, max_pages=3)
     assert len(paths(world)) == 3
     states = [state(world, p)[0] for p in links]
-    assert states.count("fetched") == 2 and states.count("over_limit") == 6
-    run = world.one("SELECT pages_fetched, limit_hit, links_left, finished_at IS NOT NULL FROM crawl_runs "
-                    "WHERE start_url_id = %s", (sid,))
-    assert run == ((3, True, 6, True),)
+    assert states.count("fetched") == 2 and states.count("queued") == 6
+    turn = world.one("SELECT pages_fetched, pages_waiting, finished_at IS NOT NULL FROM brand_turns "
+                     "WHERE brand_id = %s", (world.brand_id,))
+    assert turn == ((3, 6, True),) and sid
 
 
 def test_pdfs_are_fetched_first_then_product_links_then_the_rest(world):
