@@ -84,6 +84,65 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-12-07 — work list live on prod, first phase 3 numbers (run 70, 6 h in; prod read-only)
+
+- **Deployed:** migration 0043 at 05:46:48 UTC; run 70 (first on the new code) started 05:48:03. The once-only
+  re-decide of stored rule decisions was done by 05:55 (`rules_applied.rules_version` 1), under 7 minutes.
+- **Run 68 final** (`crawl_runs` 2026-12-04 16:12 → 12-06 21:49): 9,766 crawls, 56,663 fetched, 229.6 worker h, 11.3 h
+  in crawls that fetched nothing, 247 pages per worker hour. (The 2026-12-06 entry's 7,175 / 55,573 / 225.9 h were
+  taken mid-run.)
+- **Run 70 at 12:05 UTC:** 39 turns, 34 finished, 30.4 worker h, 6,060 pages fetched (`pages.fetched_at` ≥ 05:48) =
+  199 per worker hour. **Time in turns that fetched nothing: 0.00 h** (5 such turns, each under a minute), against
+  11.3 h in run 68 and 18.7 of 39 h in run 63.
+- **Same brand, old vs new:** run 70 started with brands that have no `crawl_runs` rows since 2026-10-01 except York
+  (oldest first), so only York has an old-code turn to compare: run 63, 0 fetched in 180 min; run 70, 460 fetched in
+  186 min. Run 68's brands have not come up yet. Re-check this when they do.
+- **Long gaps between fetches (a lead, cause not known):** five long turns (York, Yaskawa, Zoeller, Resideo at about
+  3 h, Braeburn at 139 min) spent 42–98 min in gaps over 60 s between one fetch and the next (`lag(fetched_at)` per
+  brand), while the median gap stayed 11–13 s. Run 68's six busiest brands had 0–6 min in such gaps. Not settled:
+  these brands are PDF-heavy (Zoeller 306 of 363 fetches were PDFs), so it may be PDF download and reading time rather
+  than the work list; compare a PDF-heavy brand from run 68 before blaming either. It is why pages per worker hour is
+  lower than run 68's. Yaskawa ended its turn with 6,493 pages still waiting.
+- **Database:** `pages` +38,046 updates, +20,571 inserts, +2.17 M index scans from 05:55 to 12:05 (6.2 h) = about 6,200
+  updates an hour. There is no per-hour figure for the old code (only lifetime totals were recorded), so this is the
+  new baseline, not a before/after.
+- **CPU:** hourly average 36–59% from 06:00 to 12:00 UTC (CloudWatch), about the same as run 68's daily 33–53%;
+  `CPUSurplusCreditBalance` sat at its 576 maximum through 08:00, so overage is still being charged. No CPU gain shown
+  yet.
+- **16:07 UTC (10.3 h in):** 48 turns, 43 finished, 50.3 worker h, 9,370 fetched = 186 per worker hour; still 0.00 h in
+  turns that fetched nothing (7 such turns). `pages` +56,591 updates since 05:55 (about 5,550 an hour).
+- **Long-gap lead, narrowed:** run 68's five most PDF-heavy brands with 300+ fetches (88–100% PDFs) also spent 5–42 min
+  in gaps over 60 s (Mammoth 42.1, Secop 28.9, Lancaster Water Group 25.4), so the old code had them too on PDF brands.
+  Run 70's are bigger (42–98 min), so the work list is not cleared; the cause is still unproven.
+- **CPU got worse, not better:** hourly average 53–61% from 12:00 to 16:00 UTC; `CPUSurplusCreditBalance` at its 576
+  maximum every hour; `CPUSurplusCreditsCharged` about 369 credits in the 10 hours from 06:00 to 16:00 UTC, about
+  37 an hour or roughly 885 a day, against 632 on run 68's worst day (Dec 5). At the billed $0.05 per vCPU-hour that is
+  about $0.74 a day. A guess, not checked: turns now fetch the whole time instead of idling in walks, so there is more
+  PDF reading per hour. Splitting CPU between Postgres, PDF reading and Python needs a look on the server.
+- **Per-brand against run 68 is about 17 h away:** run 70 goes oldest-first; 273 of 403 active brands were in run 68,
+  none of the 48 turns so far, and about 82 more non-run-68 brands come first at about 4.7 turns an hour.
+- **Where the CPU goes (16:27 UTC):** the user's `docker stats --no-stream` on prod: crawler run container 107.9% CPU,
+  crawler Postgres 0.2%, every Tracforce container under 4%; five 1-second `pg_stat_activity` samples showed 0 active
+  crawler queries. So it is the crawler's own process, not the database. PDF pages read per hour
+  (`sum(pages.page_count)` of PDFs by `fetched_at` window): run 68 4,536 (241,518 in 53.2 h), run 70 5,873 (62,599 in
+  10.7 h), +29%; PDFs were 31% of fetches in run 68 and 40% in run 70. That matches the overage rise (+40%) and the long
+  gaps (text reading and OCR, `textextract.py`, run inside the worker between fetches), but one snapshot plus a
+  correlation is not proof. Caveat: `fetched_at` is overwritten on refetch, so run 68's counts are pages last fetched
+  in run 68.
+- **Still open (phase 3):** per-brand fetched counts against run 68; prove the PDF-reading cause (one variable at a
+  time); the spec's As-built. **Decided by the user 2026-12-07: no CPU cap**; keep the speed for about $0.21 a day more
+overage than run 68 (about 885 vs 632 credits a day, projected from 10 h).
+- **2026-12-08 03:50 UTC (22 h in, run 70 still running):** 143 turns, 138 finished, 98.0 worker h, 20,957 fetched
+  (`pages.fetched_at` >= 05:48) = 214 per worker hour; 0.06 h in turns that fetched nothing (35 such turns). `pages`
+  +143,570 updates since 05:55 (about 6,550 an hour).
+- **Per brand against run 68 (first look):** run 68's brands started coming up at 22:26 UTC; 45 have a finished run 70
+  turn. Run 68 spent 1,625 min on them for 5,324 fetched (197 an hour); run 70 spent 1,015 min for 4,385 (259 an hour,
+  +31%). 16 brands fetched more, 21 fewer. Of the 21 with fewer, 17 ended their turn with 0 pages waiting, so they ran
+  out of due pages (run 68 fetched them 1–3 days earlier) rather than being cut short; 4 had pages left.
+- **CPU, full UTC day:** `CPUSurplusCreditsCharged` 734 on Dec 7 (00:00–05:48 was run 69 on the old code) against 632 on
+  Dec 5, about $0.61 vs $0.53 a day; 732 credits in the 21 h from 06:00 Dec 7 to 03:00 Dec 8 (about 35 an hour, 836 a
+  day). Hourly CPU average 30–58% from 16:00 to 03:00 UTC.
+
 ## 2026-12-06 (later) — the work list is built (CRAWLER_WORK_LIST.md phases 1 and 2, local; not deployed)
 
 - **What changed:** `crawl.run()` gives each brand one turn (`_BrandTurn`, end of `crawl.py`) that loads its work from
