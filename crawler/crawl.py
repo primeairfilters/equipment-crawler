@@ -249,8 +249,7 @@ class _StartCrawl:
             if result.url and _seen_key(result.url) != _seen_key(url):
                 self.seen.add(_seen_key(result.url))  # a redirect's target is not fetched again this run
             if result.outcome == "refused":
-                _rows(self.conn, "UPDATE pages SET fetch_state = 'refused' WHERE brand_id = %s AND url_sha = %s "
-                                 "AND fetched_at IS NULL", (self.brand_id, _sha(url)))
+                self._refused(url, depth, parent_id, (result.reason or "")[:40] or None)
             if result.body and result.mime:
                 library.keep(self.conn, result.body, result.mime)
             if result.outcome == "fetched":
@@ -324,6 +323,22 @@ class _StartCrawl:
         return [tuple(r) for r in _rows(
             self.conn, "SELECT t.url, l.link_text FROM page_links l JOIN pages t ON t.id = l.to_page_id "
                        "WHERE l.from_page_id = %s ORDER BY t.id", (page_id,))]
+
+    def _refused(self, url, depth, parent_id, why):
+        """A refused fetch (robots.txt, a site not approved, a resting site) keeps a 'refused' row saying why. A start
+        address had no row, so it looked never visited forever and the reason was lost (2026-12-26 prod: 1,024 start
+        addresses on 80 brands). A page fetched before keeps its row as it is. It is tried again on the next turn."""
+        try:
+            host_id = self.fetcher._host_row(normalize_host(urlsplit(url).hostname or ""))["id"]
+        except ValueError:  # not an address with a host name: only an existing row is marked
+            _rows(self.conn, "UPDATE pages SET fetch_state = 'refused', fail_reason = %s WHERE brand_id = %s "
+                             "AND url_sha = %s AND fetched_at IS NULL", (why, self.brand_id, _sha(url)))
+            return
+        _rows(self.conn,
+              "INSERT INTO pages (brand_id, host_id, start_url_id, parent_id, url, url_sha, depth, fetch_state, fail_reason) "
+              "VALUES (%s, %s, %s, %s, %s, %s, %s, 'refused', %s) ON CONFLICT (brand_id, url_sha) DO UPDATE "
+              "SET fetch_state = 'refused', fail_reason = EXCLUDED.fail_reason WHERE pages.fetched_at IS NULL",
+              (self.brand_id, host_id, self.start_id, parent_id, url, _sha(url), depth, why))
 
     # ------------------------------------------------------------ links
 

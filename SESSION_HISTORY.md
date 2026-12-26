@@ -84,7 +84,60 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
-## 2026-12-26 — the admin Brands tab timed out on prod; index 0044 (local, not deployed)
+## 2026-12-26 (built, local, not deployed) — refused addresses keep a row; a cheap Brands tab status (0045)
+
+- **Crawler:** `crawl.py` `_StartCrawl._refused` (called from `_visit`): a refused fetch now keeps a 'refused' row with
+  `fail_reason` (robots, scope, rest, ip...). An address with no row (a start) gets one; a row never fetched is marked
+  and its reason kept; a page fetched before is left as it is (as before). It is still tried on the next turn (the
+  waiting query already takes refused rows with no `next_check_at`), so an approval or a robots change acts at once; a
+  refusal sends no request, so no later retry time was added.
+- **0045:** `control.brand_crawl_state` (id, crawl_state) for the Brands tab: crawling = a page queued, a page due, or
+  an active start added since the brand's last turn began (`start_urls_brand_created` index); paused / removed /
+  waiting / discovering as brand_status. Its SELECT run on prod before the deploy (jit off): 0.85 s cold, 0.11 s warm,
+  vs 7.0 s for brand_status's crawl_state; 146 crawling vs 203 (the 57 are brands whose only "unvisited" starts are
+  refused; brand_status will agree once their turns write the rows).
+- **Side effect, checked:** coverage.measure's "queued" test (coverage.py ~203) also counted row-less starts, so brands
+  whose starts are all refused can now reach phase `upkeep`; phase is only printed in the run report and sent to the
+  admin page, which does not show it. `control.start_page_status` shows a refused row as 'crawling', the same as a
+  missing row did.
+- **Known gap:** a start added before the last turn that the turn never reached (its 3-hour limit) and that has no row
+  shows "current" if nothing else is queued or due. Toshiba is such a brand but stays "crawling" on its queued pages.
+- **Tests:** `tests/test_refused_starts.py` (7), written first and seen failing on the old code; with
+  test_p11_crawl, test_admin_control, test_admin_start_pages, test_coverage, test_work_list: 81 passed.
+- **Deploy order:** crawler first (`deploy-crawler`, makes the view), then the HVACApp admin (`deploy-admin`): the admin
+  page reads `control.brand_crawl_state`, so an admin deploy first would break the Brands tab.
+
+## 2026-12-26 (later) — deep dive: why the Brands tab's "Crawling" check is slow, and 1,024 start addresses never fetched (prod, read-only)
+
+- **The slow part left** is crawl_state's "an active start address with no page row" test (8.8 s with JIT off, as the
+  admin page runs it). 1,024 active start addresses on 80 active brands (made before 2026-12-26 12:00) have no page row.
+- **Why they have no row: refused, and a refusal writes nothing.** `crawler/fetch.py` `_fetch` returns
+  `Result("refused", ...)` for rest / robots / scope / ip without saving a page (lines ~594-597), and `crawl.py`
+  `_visit`'s `UPDATE pages SET fetch_state = 'refused' ... AND fetched_at IS NULL` only touches a row that exists. So a
+  refused start is put in every turn again (`_load` treats "no page" as due) and its reason is never kept. Evidence: in
+  79 of the 80 brands, run 88's summary "refused" count is at least the brand's never-fetched starts (2,588 refused in
+  all vs 1,024). The one exception, Toshiba, is not refused: its turns end at TURN_LIMIT (3 h) every run and its queue
+  grows (pages_waiting 773 -> 3,805 over runs 81-88), so its newest starts are never reached.
+- **Split:** 926 on approved sites (status approved, scope all), 94 on sites still `waiting` (scope refusal, expected),
+  4 other. Stored robots.txt (Protego, TracforceEquipmentBot) blocks only 48 of the 877 on robots-200 hosts. Tripp Lite
+  is 750 of them: sitemap starts added 2026-12-10, 0 fetched since, its site answers with network errors and a 504
+  (pages rows); its robots.txt allows them and its address is public, so the reason is still unknown (a guess: the
+  site blocks bots).
+- **The Brands tab:** `pages_waiting` is computed and sent but shown nowhere (EquipmentCrawlerPage.jsx has no use of
+  it), 4.1 s with JIT off. A "status as of the brand's last turn" idea was checked and dropped: it disagreed with today's
+  status for 146 of 403 brands (88 with rechecks come due since the turn, the rest the refused starts above).
+- **Still open:** the refusal reason per address is not stored anywhere; Tripp Lite's real reason; Toshiba falling
+  behind its 3-hour turn.
+
+## 2026-12-26 — the admin Brands tab timed out on prod; index 0044 (deployed 2026-12-26 21:19 UTC)
+
+- **After the deploy, on prod (claude_ro, EXPLAIN ANALYZE):** the queued-or-due check now uses the new index (BitmapOr,
+  2,658 buffers for 321 brands), but crawl_state still took 8.6 s. The rest is the other "crawling" test, "a start
+  address not yet visited": 40,969 index probes into pages_brand_id_url_sha_key with 30,668 heap fetches and 21,788
+  blocks read from disk. The local test missed it: its start_urls was empty. Why the heap: only 58,397 of 103,868
+  pages blocks are all-visible (last autovacuum 2026-12-25 01:44, 132,625 dead rows), and shared_buffers is the default
+  128MB against a 1.4 GB table. Still open: which fix (more vacuum on crawl.pages, more shared_buffers, or a cheaper
+  start-address test); none tried yet.
 
 - **What the user saw (2026-12-23):** the Equipment page's Brands tab loaded nothing, then said "Could not reach the
   crawler database." The crawler itself was fine: run 83 going, 7 of 100 connections in use (pg_stat_activity).
