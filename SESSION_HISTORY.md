@@ -84,6 +84,24 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-12-26 — the admin Brands tab timed out on prod; index 0044 (local, not deployed)
+
+- **What the user saw (2026-12-23):** the Equipment page's Brands tab loaded nothing, then said "Could not reach the
+  crawler database." The crawler itself was fine: run 83 going, 7 of 100 connections in use (pg_stat_activity).
+- **Cause, measured on prod (claude_ro, 10 s limit):** `control.brand_status`'s `crawl_state` alone ran past 10 s.
+  Its "crawling" test is `queued OR (due AND fetched/failed)`; only the queued half had an index, so the plan scanned
+  every page of each brand by `brand_id` (EXPLAIN on prod: Index Scan using pages_fetch_state, Index Cond brand_id
+  only). Prod then: 847,078 pages (1.4 GB), 10,874 due over 127 brands, 67,017 queued over 57 brands.
+- **Fix:** `migrations/0044_brand_status_due_pages.sql`, a partial index `pages_brand_due (brand_id, next_check_at)
+  WHERE fetch_state IN ('fetched','failed')`. The view can't change (the additive guard forbids REPLACE), and it
+  doesn't need to: with the index the planner checks both halves by index (BitmapOr).
+- **Measured locally** on the testing database, inside a transaction that rolled back, with 904,000 prod-shaped pages
+  (400 brands): before, the same plan as prod and 1.2 s warm; after, BitmapOr on pages_fetch_state + pages_brand_due,
+  14 ms, and the same 171 crawling / 229 current. Prod reads from disk, so its "before" is much slower than 1.2 s.
+- **Still open:** the tab's other two slow parts on prod: `pages_waiting` 3.7 s and `brand_manuals` 3.2 s (in
+  HVACApp mental_notes.md). Building the index on prod takes a write lock on crawl.pages while it builds (1 s locally
+  for 904,000 rows); `deploy.sh` already refuses while a run is going.
+
 ## 2026-12-07 — work list live on prod, first phase 3 numbers (run 70, 6 h in; prod read-only)
 
 - **Deployed:** migration 0043 at 05:46:48 UTC; run 70 (first on the new code) started 05:48:03. The once-only
