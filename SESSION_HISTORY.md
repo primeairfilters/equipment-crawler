@@ -84,7 +84,7 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
-## 2026-12-27 (9) — Documents the crawler did not see (built, **not deployed**)
+## 2026-12-27 (9) — Documents the crawler did not see (**deployed to prod 2026-12-27**, `2aa3a89`)
 
 - **Why 21 brands read pages but had no PDF** (1 to 5 pages of 20 of them opened with the honest name; per brand in
   `HVACApp/mental_notes.md`): 8 answer a bot check, 4 have PDFs the crawler missed, 5 build the page with JavaScript, 4 other.
