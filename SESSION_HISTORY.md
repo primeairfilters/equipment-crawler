@@ -84,7 +84,10 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
-## 2026-12-26 (efficiency build, local, not deployed) — F2, F4-F7, F10-F12 built, F1's cap built, F8/F9 proposed
+## 2026-12-26 (efficiency build, **deployed 2026-12-27 00:14 UTC**, 3a6412e) — F2, F4-F7, F10-F12 built, F1's cap built, F8/F9 proposed
+
+**After the deploy (prod):** Postgres back up 00:14:00, the 0046 index is there, and the cron's call writes
+`control.disk_space` (21.1 GB free, not low). No run has used the new code yet: "Run all the time" is still off.
 
 **First: the crawler is not running.** `control.settings.run_nonstop` was turned off 2026-12-26 20:37:31 UTC and the
 window is 1:00-1:05 AM Pacific, so after run 88 it does about 5 minutes a day. The user's setting; not touched.
