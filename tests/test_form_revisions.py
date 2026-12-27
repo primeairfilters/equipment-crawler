@@ -108,3 +108,27 @@ def test_the_not_duplicates_command_marks_a_pair(runtime_conn, monkeypatch):
     assert f"{one} and {two}" in out
     code, out, err = cli(runtime_conn, "not-duplicates", str(one), str(one), "--reason", "same")
     assert "two different manuals" in out + err
+
+
+def test_check_reads_each_manual_once_however_many_share_its_title(runtime_conn, monkeypatch):
+    # prod 2026-12-26: 1,461,709 pairs by title, 27,170 with the same models, and each pair read both manuals again
+    # (54,340 reads of 6,339 manuals); kb.check took 5 minutes at the end of every run
+    import crawler.kb
+    one, name = titled(runtime_conn, monkeypatch, None, manual_text("step"))
+    two, _ = titled(runtime_conn, monkeypatch, name, manual_text("step", 390))
+    three, _ = titled(runtime_conn, monkeypatch, name, manual_text("step", 380))
+    other, _ = titled(runtime_conn, monkeypatch, name, manual_text("step", 385))
+    from crawler.store import save_model  # the same title and text, for another model: not a pair
+    maker = q(runtime_conn, "SELECT manufacturer_id FROM documents WHERE id = %s", (other,))[0][0]
+    q(runtime_conn, "INSERT INTO document_models (document_id, model_id, model_key, manufacturer_id) VALUES (%s, %s, 'ZZTOP99', %s)",
+      (other, save_model(runtime_conn, maker, "ZZTOP99"), maker))
+    reads, real = [], crawler.kb._rows
+
+    def counted(conn, sql, args=()):
+        if sql.startswith("SELECT body FROM sections"):
+            reads.append(args[0])
+        return real(conn, sql, args)
+    monkeypatch.setattr(crawler.kb, "_rows", counted)
+    found = crawler.kb.check(runtime_conn)["likely_duplicates"]
+    assert [p for p in found if {one, two, three, other} & set(p)] == [(one, two), (one, three), (two, three)]
+    assert sorted(d for d in reads if d in (one, two, three, other)) == [one, two, three]

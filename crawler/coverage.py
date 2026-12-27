@@ -35,12 +35,18 @@ SITE_SEARCH_DEPTH = 2  # the results page, the product page, its PDFs
 FAILS_BEFORE_DROP = 3
 QUERY_NAMES = {"q", "s", "search", "query", "keyword", "keywords", "term", "k", "searchterm", "text"}
 _WILDCARD = re.compile(r"[*?#]")
-_COVERED_SQL = (  # the family has a manual: a document's model key is a 5+ character prefix of one of its models
-    "EXISTS (SELECT 1 FROM public_models p JOIN document_models dm ON dm.manufacturer_id = %(maker)s "
-    "AND length(dm.model_key) >= 5 AND left(p.model_key, length(dm.model_key)) = dm.model_key "
-    "JOIN documents d ON d.id = dm.document_id AND d.doc_type IS NOT NULL AND d.doc_type <> 'not_equipment' "
-    "AND d.hidden_at IS NULL "
-    "WHERE p.brand_id = f.brand_id AND p.family = f.family)")
+# Each of the brand's families, with whether it has a manual: a document's model key is a 5+ character prefix of one of its
+# listed models. The brand's document models are read once and matched on the first 5 characters, which a prefix that long
+# always shares (prod 2026-12-26: asked per family against every brand's list, Lennox took 6.7 s and Carrier over 10 s;
+# this way 0.10 s and 0.34 s, the same answers).
+_FAMILIES_SQL = (
+    "WITH have AS (SELECT DISTINCT dm.model_key FROM document_models dm JOIN documents d ON d.id = dm.document_id "
+    "WHERE dm.manufacturer_id = %(maker)s AND length(dm.model_key) >= 5 AND d.doc_type IS NOT NULL "
+    "AND d.doc_type <> 'not_equipment' AND d.hidden_at IS NULL), "
+    "covered AS (SELECT DISTINCT p.family FROM have h JOIN public_models p ON p.brand_id = %(brand)s "
+    "AND left(p.model_key, 5) = left(h.model_key, 5) AND left(p.model_key, length(h.model_key)) = h.model_key) "
+    "SELECT f.family, f.category, c.family IS NOT NULL FROM (SELECT family, min(category) AS category FROM public_models "
+    "WHERE brand_id = %(brand)s GROUP BY family) f LEFT JOIN covered c ON c.family = f.family ORDER BY f.family")
 
 
 def _rows(conn, sql, args=()):
@@ -169,9 +175,7 @@ def families(conn, brand_id):
     """[(family, category, covered)] of the brand's listed model families, in its trades (P23)."""
     maker = brand_manufacturer(conn, brand_id)
     trades = brand_trades(conn, brand_id)
-    return [row for row in _rows(conn, "SELECT f.family, f.category, " + _COVERED_SQL + " FROM (SELECT brand_id, family, "
-                                       "min(category) AS category FROM public_models WHERE brand_id = %(brand)s GROUP BY "
-                                       "brand_id, family) f ORDER BY f.family", {"maker": maker, "brand": brand_id})
+    return [row for row in _rows(conn, _FAMILIES_SQL, {"maker": maker, "brand": brand_id})
             if in_trades(row[1], trades)]
 
 

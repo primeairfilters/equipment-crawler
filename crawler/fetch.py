@@ -44,6 +44,9 @@ MAX_URL_LENGTH = 2000
 READ_DEADLINE_SECONDS = 120  # a download's whole time, plus DOWNLOAD_SECONDS_PER_10MB of its size (download_seconds)
 DOWNLOAD_SECONDS_PER_10MB = 60
 DOWNLOAD_MAX_SECONDS = 900
+# A site asking for a longer wait than this (Retry-After) rests until then, and its worker goes on with other pages: prod's
+# Blue-White answered 503 asking for an hour or more, and a worker slept through 3-hour turns (2026-12-26).
+RETRY_WAIT_MAX = 300
 HOLD_SECONDS = DOWNLOAD_MAX_SECONDS + 60  # a site's turn taken (_wait_gap): longer than any request, in case its worker dies
 
 HTML_TYPES = ("text/html", "application/xhtml+xml")
@@ -63,6 +66,8 @@ class Result:
     is_pdf: bool = False
     page_id: int = None
     mime: str = None
+    same_as: int = None  # the id of the page, already read and not due, that this address redirects to: not downloaded again
+    asked: bool = False  # refused after a request went out (a redirect to a site not approved): asking again costs one
 
 
 class _Refused(Exception):
@@ -208,6 +213,7 @@ class Fetcher:
         self.now = now or _default_now
         self.sleep = sleep or time.sleep
         self.ip_allowed = ip_allowed or is_public_ip
+        self.seconds = {"waiting for sites": 0, "requests": 0}  # where the time went, for the run's report (auto.py)
         self.renderer = renderer  # made on first use, so a crawl with no browser host never loads Playwright
 
     # ------------------------------------------------------------ database helpers
@@ -242,6 +248,14 @@ class Fetcher:
             return None
         return {"id": rows[0][0], "content_sha": rows[0][1], "etag": rows[0][2], "last_modified": rows[0][3], "is_pdf": rows[0][4],
                 "fail_count": rows[0][5], "final_url": rows[0][6]}
+
+    def _read_already(self, brand_id, url):
+        """The id of the brand's page at this address when it was read and is not due; None for a PDF (its document
+        records every address it was found at, so it is read as before)."""
+        rows = self._rows("SELECT id FROM pages WHERE brand_id = %s AND url_sha = %s AND fetch_state = 'fetched' "
+                          "AND content_sha IS NOT NULL AND NOT is_pdf AND next_check_at > %s",
+                          (brand_id, _sha(url), self.now()))
+        return rows[0][0] if rows else None
 
     def due_info(self, brand_id, url):
         """(due, page_id). Not due when the page was checked recently and its next check is still ahead."""
@@ -300,10 +314,13 @@ class Fetcher:
                           "next_allowed_at <= %s OR next_allowed_at = %s) RETURNING id",
                           (_ceil_second(now + timedelta(seconds=HOLD_SECONDS)), host_id, now, waited_for)):
                 return
-            waits = self._rows("SELECT next_allowed_at FROM hosts WHERE id = %s", (host_id,))[0][0]
+            waits, rest_until = self._rows("SELECT next_allowed_at, rest_until FROM hosts WHERE id = %s", (host_id,))[0]
+            if rest_until is not None and rest_until > now:  # another worker's request was told to come back later
+                raise _Refused("rest")
             seconds = (waits - now).total_seconds()
             waited_for = waits if seconds <= GAP_SECONDS else None  # longer: a request still going, or a site's Retry-After
             self.sleep(min(seconds, GAP_SECONDS))
+            self.seconds["waiting for sites"] += (self.now() - now).total_seconds()
 
     def _gap_after(self, host_id, gap=GAP_SECONDS):
         self._exec("UPDATE hosts SET last_request_at = %s, next_allowed_at = %s WHERE id = %s",
@@ -315,12 +332,14 @@ class Fetcher:
         if self.renderer is None:
             self.renderer = Renderer()
         self._wait_gap(host_id)
+        began = time.monotonic()
         try:
             page = self.renderer.render(url, resolver=self.resolver, ip_allowed=self.ip_allowed, approved_hosts=approved,
                                         user_agent=USER_AGENT)
         except RenderError as exc:
             raise _ConnError(str(exc)) from exc
         finally:
+            self.seconds["requests"] += time.monotonic() - began
             self._exec("UPDATE hosts SET last_request_at = %s, next_allowed_at = %s WHERE id = %s",
                        (self.now(), _ceil_second(self.now() + timedelta(seconds=GAP_SECONDS)), host_id))
         too_big = len(page.html) > MAX_HTML_BYTES
@@ -330,6 +349,7 @@ class Fetcher:
     def _get(self, host_id, target, headers, limit_for):
         """One GET to one host: resolve once, wait out the gap, connect to that address."""
         self._wait_gap(host_id)
+        began = time.monotonic()
         try:
             try:
                 ips = list(self.resolver(target.host))
@@ -378,10 +398,12 @@ class Fetcher:
         except (httpx.HTTPError, OSError) as exc:
             raise _ConnError(str(exc)) from exc
         finally:
+            self.seconds["requests"] += time.monotonic() - began
             if raw is not None and raw.status in (429, 503):
                 gap = self._retry_gap(raw.headers)
-            self._exec("UPDATE hosts SET last_request_at = %s, next_allowed_at = %s WHERE id = %s",
-                       (self.now(), _ceil_second(self.now() + timedelta(seconds=gap)), host_id))
+            until = _ceil_second(self.now() + timedelta(seconds=gap))
+            self._exec("UPDATE hosts SET last_request_at = %s, next_allowed_at = %s, rest_until = CASE WHEN %s THEN %s "
+                       "ELSE rest_until END WHERE id = %s", (self.now(), until, gap > RETRY_WAIT_MAX, until, host_id))
         return raw
 
     def _retry_gap(self, headers):
@@ -529,6 +551,7 @@ class Fetcher:
         current = api or url
         origin_host_id = None
         host_id = None
+        asked = False  # a page was requested (robots.txt does not count: it is kept for a day)
 
         def save(cols, bump_fail=False):
             return self._save_page(brand_id, origin_host_id, start_url_id, url, depth, existing, cols, bump_fail,
@@ -563,9 +586,11 @@ class Fetcher:
                     raise _Refused("robots")
                 if kind == "page" and not api and row["use_browser"] and not current.lower().split("?")[0].endswith(".pdf"):
                     raw, final = self._render(host_id, current, approved)
+                    asked = True
                     if raw.status in range(200, 300) and not raw.headers.get("content-type", "").startswith("text/html"):
                         raw = self._get(host_id, target, {}, _body_limit)  # not a web page after all: plain HTTP
                     elif final and final != current:
+                        current = final
                         try:
                             landed = self._target(final, approved)
                         except _Refused:
@@ -573,7 +598,6 @@ class Fetcher:
                         if landed.host != target.host:  # the browser was redirected: that host's robots.txt counts too
                             if not self._robots_allows(self._host_row(landed.host)["id"], landed, final, approved):
                                 raise _Refused("robots")
-                        current = final
                 else:
                     # the ETag and date belong to the address that answered them: the first hop, or the final one a
                     # redirect reached last time (2026-11-21: 1,314 redirected PDFs were downloaded whole on each recheck)
@@ -591,10 +615,11 @@ class Fetcher:
                         limit = (_pdf_address_limit if kind == "page" and is_pdf_link(current) else
                                  _office_address_limit if kind == "page" and office_ending(current) else LIMITS[kind])
                     raw = self._get(host_id, target, conditional, limit)
+                    asked = True
             except _Refused as refused:
                 if api:
                     raise _NoApi(refused.reason)
-                return Result("refused", refused.reason, url=current)
+                return Result("refused", refused.reason, url=current, asked=asked)
             except _TooSlow:
                 return failed("too_slow")
             except _ConnError:
@@ -605,6 +630,18 @@ class Fetcher:
                 if hop == MAX_REDIRECTS:
                     return failed("redirects")
                 current = urldefrag(urljoin(current, location))[0]
+                known = self._read_already(brand_id, current) if kind == "page" and not api else None
+                if known is not None and in_scope(current, approved):
+                    # prod 2026-12-26: 6,400 redirects in 6 days landed on a page already read (Turbo Air's /compare/N
+                    # links all lead back to their category page), each one a second request after a 10-second wait
+                    now = self.now()
+                    cols = {"fetched_at": now, "next_check_at": now + RECHECK_AFTER, "fail_count": 0,
+                            "fail_reason": None, "fetch_state": "fetched", "final_url": current}
+                    if existing is None or not existing["content_sha"]:
+                        cols["extraction_status"] = "skipped"  # nothing of its own to read
+                    page_id = save(cols)
+                    self._host_ok(host_id)
+                    return Result("not_modified", http_status=raw.status, url=current, page_id=page_id, same_as=known)
                 continue
 
             now = self.now()

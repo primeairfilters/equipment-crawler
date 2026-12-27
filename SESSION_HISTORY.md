@@ -84,6 +84,360 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-12-26 (efficiency build, local, not deployed) — F2, F4-F7, F10-F12 built, F1's cap built, F8/F9 proposed
+
+**First: the crawler is not running.** `control.settings.run_nonstop` was turned off 2026-12-26 20:37:31 UTC and the
+window is 1:00-1:05 AM Pacific, so after run 88 it does about 5 minutes a day. The user's setting; not touched.
+
+**Built, each test seen failing first:**
+- **F2 shared memory:** the three gap-fill lists (`HAS_NO_DOCUMENT_SQL`, `HAS_NO_MANUAL_SQL`) built a Parallel Hash
+  over every brand's documents, even for a brand with 0 models. `shm_size: 256m` on pg (the embedding step failed the
+  same way in runs 84 and 86) and the F7 index take it away: 5 sessions at once, 64 MB and 34 errors -> 2 MB and 0.
+- **F7 coverage queries:** migration `0046_document_models_maker.sql` (maker, first 5 characters, key) and
+  `coverage._FAMILIES_SQL`. Prod-shaped copy: Goodman's shape 224 s -> 0.05 s, Carrier's 108 s -> 0.13 s. On prod, new
+  query without the index: Lennox 6.7 -> 0.10 s, Carrier over 10 -> 0.34 s. Same answers on 8 brands.
+- **F4 refused redirects:** a request that lands on a site not approved waits 30 days (other refusals 1 day), keeps
+  where it landed (`pages.final_url`), and is due at once when that site is approved. Brands for the user: Tripp Lite 750
+  -> www.eaton.com (139 min a run), Doosan Portable Power 264 -> www.bobcat.com (48), Briggs & Stratton 124 ->
+  energy-stage.briggsandstratton.com (22), Arctic Spas 92 -> ownersmanual.arcticspas.com (18), Philips 52 ->
+  www.genlyte.com (10), Gree 29 -> download.website.xin (6), Federal Industries 29 -> standex.kclcad.com (5).
+- **F5 long Retry-After:** over 5 minutes, the site rests (`hosts.rest_until`) and the worker takes other work. The
+  value cannot be seen any more (Blue-White's pages answer 200 now); fetches exactly 1 h apart on prod show it was
+  3,600 s or more.
+- **F6 Hayward:** all 7,828 of its 403s are filter addresses (`?`), 0 plain ones; plain pages answer. After 5 in a row
+  on one list, the rest of that list's filter addresses wait for the next turn.
+- **F9 Toshiba's extra 13 s:** every `/tic/model/X` redirects to a page already read, which was then asked for again. A
+  redirect to a page read and not due now costs one request, and a queued address equal to one is not fetched: its
+  3,805 waiting pages are all such. About 4,600 across brands.
+- **F10/F12 step times:** `runs.summary.seconds` (run), `seconds_all_brands`, and each brand's `seconds`; two report
+  lines. `PYTHONUNBUFFERED=1`. `kb.check`'s duplicates are grouped first and each manual read once: 1,461,709 pairs by
+  title -> 27,170 with the same models, 54,340 manual reads -> 6,339. Time on prod not measured.
+- **Why 4,141 documents wait in brands whose section step does not crash:** 8 brands (Legrand 1,619, Mammoth 888,
+  Speck Pumps 764, York 351, Nortek 321, IKEA 95, Hayward 93, Turbo Air 10) crawl their full 3 hours nearly every run
+  since run 78 (`brand_turns`), and the section step shared that limit, so it stopped before its first document. The
+  closing pass would have taken them but crashed (F1). 8 more are single documents, 4 of them scans.
+- **So sections have their own time, which is also F1's cap:** `SECTIONS_LIMIT` 15 minutes a turn,
+  `CLOSING_SECTIONS_LIMIT` 1 hour, never-built documents first, `STUCK_GRACE` 30 -> 90 minutes (four other workers'
+  sections waited for, and its own). At the local 0.4 s / 6 s a document that is about 2,250 / 150 documents a turn.
+  Paid coverage searches keep the turn's own limit.
+- **F11 (HVACApp admin):** the Runs tab gets a list without reports and asks for a run's report when it is opened (was
+  5.9 MB of summaries and 3.4 MB of reports); `brand_manuals` (2.9 s: 71,000 page lookups) is served from the last
+  count and recounted after the answer once 10 minutes old. The tab's per-run cost never showed: it read `spend`, the
+  crawler writes `ai_spent`.
+- **Two test_p14_search tests depended on table statistics** (they fail with or without this work once autovacuum has
+  passed over the empty test tables): pinned with `enable_indexscan`/`enable_sort` off.
+- **Tests:** full suite after everything but the pins: 1,412 passed, 1 failed (one of those two); then the 12 files
+  touched: 191 passed. Admin: 4 passed. The Playwright spec (304) is changed, not run.
+- **AI cost: $0 for all of it.** Coverage steps that used to fail will search again, inside the same caps.
+
+**Proposed, waiting for the user:**
+- **pg_stat_statements** (tried on a throwaway container of the same image; nothing to install):
+  `-c shared_preload_libraries=pg_stat_statements` on the pg command, a restart, then as `postgres` in
+  `tracforce_equipment`: `CREATE EXTENSION pg_stat_statements; GRANT pg_read_all_stats TO claude_ro;`
+- **F8, same restart:** `shared_buffers` 256 MB (now 128 of a 1 GB container), `wal_compression=lz4`,
+  `checkpoint_timeout=15min`, `max_wal_size=4GB`. The same page updates on a prod-shaped table wrote 626 MB of WAL
+  before and 406 MB after (-35%). Not known: the pg container's memory use on prod. No restart needed: autovacuum on
+  `crawl.pages` at 2% (now 20%, 132,625 dead rows); robots.txt text moved out of the `crawl.hosts` row.
+- **Unused indexes, 661 MB:** `kb.sections_live_tsv` (446 MB) and `crawl.page_text_sha` (215 MB): 0 scans since 12-17
+  and no query in the crawler or Tracforce uses them. Dropping is forbidden to migrations, so it is the user's call.
+- **F9, turns:** once every brand has had its turn, a worker with nothing to do gives a brand that hit the 3-hour limit
+  another turn. About 11 idle worker hours a run, roughly 3,900 pages at the 10 s gap. Measure again after the redirect
+  fix first: it empties Toshiba's list and Hayward's filter addresses stop costing the turn.
+- **Turbo Air:** a free skip word `compare`: 8,861 `/compare/N` pages x 22 s, about 54 hours a month.
+
+**Why the models users ask about have no manual (118 Breeze searches, 44 models checked one by one):**
+- **Mostly never crawled, not a tagging miss.** 29 of 44 share at least their first 4 characters with a linked
+  model, nearly all in spec sheets and brochures (some are another maker's); the family name is in the text of an install or service manual for only a handful, and those are general guides.
+- **Nobody asks the crawler for them:** 8 of those searches became a miss (`breeze.misses`), and only 27SCA5 and
+  4TWR50 were ever searched for by the missing-manual search. The $50 cap stopped it on 12-20.
+- **"Honeywell" is not a brand here** (only Honeywell Home, Resideo): both misses stopped at `close_brand`. Honeywell
+  Home's 94 other PDFs are on Resideo sites; `digitalassets.resideo.com` (87) forbids all robots.
+- **Sites whose robots.txt says no:** 40-odd hosts sit on trial for good because all their trial PDFs are refused:
+  7,675 PDFs, checked one by one with the crawler's own rule. Carrier's `brandportal.carrier.com` 2,168 (215 already
+  held from elsewhere), Hisense 1,401, Beverage-Air 1,038, Victory 686, Oatey 477. Obeyed on purpose; the per-site
+  switch (`./crawl ok <host> --ignore-robots`, D67) is the user's.
+- **Options:** (1) search once for every asked-about model with no manual, about 1.2 cents each, under $1 for all 44,
+  and make each new one a miss; (2) add Honeywell, or point it at Honeywell Home; (3) the robots switch for Carrier's
+  portal, the user's call.
+
+**From the server (the user, 2026-12-26):** `/docs/.layout` holds 142,019 kept layouts for 142,102 PDFs, so F1's backlog
+(41,898 tagged PDFs) is about 5 hours at the local 0.4 s each, and change 2 (117,190 PDFs) about 13, **if they are from the
+current reader** (a file from an older one is read again; not checked). The 12-17 restart: `OOMKilled` false,
+`RestartCount` 0, no kernel out-of-memory line, no container log for 04:00-04:30; Tracforce's MariaDB on the same server
+has been up since 2026-10-20, so the server did not restart. **It was a 28.5-hour stop, not a restart:** run 73's last
+write is 2026-12-15 23:54:44 UTC (pages, documents, AI calls all stop in that hour; Miele's turn never finished) and
+nothing follows until Postgres started at 12-17 04:24:56.
+**Cause, from the server's logs: the disk was full.** 23:54:38 "could not extend file ... No space left on device", 23:54:47
+PANIC writing `pg_wal`, then Docker restarted the container about once a minute (exit 1) and it failed each time. On
+12-17 04:22 another container on the server also could not write its log. Not known: what freed space, and whether
+Tracforce lost anything. **It can happen again:** the disk (96 GB, shared with Tracforce) has 21 GB free, nothing in the
+crawler checks free space, no container has a log size limit. Estimate from today's row sizes: F1's ~700,000 sections
+take about 4 GB, their vectors about 6 GB more. So `max_wal_size=4GB` is withdrawn from the F8 proposal (keep 1 GB);
+the 661 MB of unused indexes matters more. Sizes of the docs cache, logs and build cache on the server: not known.
+
+**Disk guard, built the same day (the user asked for it, and for a banner):** `crawler/disk.py`. Below 10 GB free a run
+stops taking new work (`clock.time_up`, asked once a minute) and ends with its report; no run starts until 12 GB is free.
+The cron's call, every minute, writes `control.disk_space` (migration `0047_disk_space.sql`), and the admin Equipment page
+shows a red banner from it, on its own within about a minute. It frees nothing. `/docs/.layout` is 12 GB on prod; gzip
+makes the Mac's 669 files 5 times smaller, but that code is in `textextract.py`, so it goes in with F1's change 2.
+
+**Still open:** shrinking the saved layouts, and what the other 38 GB in use on the server is; change 2 of F1 (look at `/docs/.layout` first); F3's
+caps, which matter as soon as F1 deploys: the freed documents make about 700,000 sections (estimate), about $8 of
+embedding against $5 a month, beside 22,413 documents waiting for tagging. **Not swept:** sitemaps, host judging,
+uploads, link check per page, PDF reading per page, S3 requests, docs cache disk, container memory: they need the step
+times from a run on prod.
+
+## 2026-12-26 (late night, built, local, not deployed) — F1 fixed: a PDF the reader crashes on no longer stops the section build
+
+- **Two changes were built, either works alone; only change 1 is in the working tree (see "Decided" below):**
+  1. `kb.py` `read_original`: any error the reader's own code raises comes back as `ReaderCrashed` (an
+     `ExtractError`), so the document is handled like any failed read and the list goes on: a live manual keeps its
+     build, a manual not yet live is cut from its stored text (as a timed-out read always was). `_build_one` records
+     the crash as an `unreadable` parse issue with the traceback, so it reaches the fix list; before, only a live
+     manual's failed read was recorded.
+  2. `textextract.py` `extract_layout` (line 154): the OCR lines are compared with the page's text items only; a
+     table item has rows and no text. This is the crash prod has.
+- **Tests, written first and seen failing with the prod error:** `test_p12_ocr.py`
+  `test_the_section_build_reads_a_page_with_a_table_whose_font_cannot_be_read_with_ocr`; `test_p12_build.py`
+  `test_a_pdf_the_reader_crashes_on_does_not_stop_the_documents_after_it` and
+  `test_a_live_manual_the_reader_crashes_on_keeps_its_build_and_the_next_one_is_built`. Full suite with both changes:
+  1,381 passed; with change 1 alone, `test_p12_build.py`, `test_p12_ocr.py`, `test_p12_reread.py` and
+  `test_nightly_window.py`: 153 passed (the full suite was not run again).
+- **On the real files (local, read from S3, nothing written):** with the fix, document 386 (Ruud) gives 41 sections,
+  34002 (Crosley) 18, 12534 (Airtemp) 24 (it is live with 11 from the older reader).
+- **What change 2 costs at deploy (found before deploying):** `textextract.py` is part of `reader_version`, so
+  `build_version` moves and every tagged, built and live document goes back on the section list once (about 75,800
+  built or live, beside the 42,499 already waiting), oldest first within each brand, so the waiting documents come
+  after their brand's older ones. Timed locally on 12 Ruud manuals (average 16 pages): 0.4 s a document when the
+  layout is kept in the docs cache, 6 s when the PDF must be read again; that is about 8 hours or about 126 hours
+  for 75,800, one document at a time (`one_build`). Unchanged sections only take the new stamp, but that is an UPDATE
+  of every `kb.sections` row (1.24 M rows, 1.8 GB). Every open reader parse issue is also read again once
+  (`issues.retry`). AI cost $0: unchanged sections keep their vectors. **Not known:** whether prod's docs cache volume
+  holds the kept layouts (needs a look on the server: `ls /docs/.layout | wc -l` in the crawler container), and the
+  time per document on prod.
+- **Change 1 alone moves no version:** nothing is rebuilt, the 72 brands' lists go on from the next run, the crashing
+  PDFs keep their old build or get stored-text sections, and each shows as a parse issue.
+- **Would it reach what users ask? Real Breeze searches against the stuck manuals (prod, read-only):** the main
+  app's `breeze_tool_calls` for `search_equipment_knowledge`, `live_find_unit` and `live_search_equipment`, 2026-10-26
+  to 12-23: 118 calls, 93 naming a model, 48 distinct models. Each model's key was matched to `kb.document_models` by
+  the coverage rule (equal, or one a 5+ character prefix of the other), not_equipment and hidden left out.
+  - **15 calls (7 models) name a model that has a stuck document; for 13 of them (5 models) the stuck one is an
+    install or service manual and no such manual is live:** Carrier 27SCA560A003 (6 calls, 2026-12-11: an install
+    manual, spec sheets, a brochure, nothing live), Johnson Controls GAW14L42C23SA / C33SA (6 calls, 2026-11-22, the
+    user's own sticker test: an install and a service manual, nothing live), Carrier 24ANB748A003 (1 call: a service
+    manual stuck, 5 other documents live). Spec sheets or brochures only: Carrier 59TN6A060C..., A.O. Smith GCR-50 400.
+    Those 15 calls came from 3 companies, 6 conversations.
+  - For scale: 39 calls name a model with a live document, but only 1 call's model has a live install or service
+    manual linked to it; 40 calls name a model with nothing linked in the library at all, which no section fix helps
+    (the crawler never got or never tagged a document for it).
+  - **Limits:** a model link is not the only way Breeze finds a page (its search also reads section text), so "no
+    live manual linked" does not mean the search returned nothing; what each search returned was not read. The sample
+    is small and includes the user's own testing.
+- **Decided 2026-12-26 (the user: "go with what you think is best"): change 1 ships alone.** Change 2 and its test
+  were taken back out of the working tree, so no version moves and nothing is rebuilt. Change 2 goes in with the next
+  reader change, so one rebuild of everything pays for both. To put it back: in `extract_layout`'s last loop pass
+  `_added` the text items only, `[i["text"] for i in pages[n] if i["kind"] == "text"]`, with a test that feeds
+  `extract_layout` a page holding an unreadable-font text item and a table item (see
+  `test_the_section_build_reads_a_page_whose_font_cannot_be_read_with_ocr` for the shape). Until then the crashing
+  PDFs keep their old build or get stored-text sections, and each is an open `unreadable` parse issue whose error
+  starts "the PDF reader crashed".
+- **Risk in the first runs after change 1 deploys (not measured on prod):** the 42,499 waiting documents are built
+  one at a time under `one_build`, 0.4 s each with a kept layout and 6 s each without (the local timing above): about
+  5 hours or about 70 hours in all. A brand with thousands waiting (Armstrong Fluid Technology 4,429, Pentair 2,301,
+  Multiquip 2,181) can hold the section step for hours in its turn while other workers wait for the lock. **Capped
+  the same day:** 15 minutes a turn, an hour in the closing pass (entry above).
+- **Not checked since the 21:19 UTC deploy:** whether runs started again (no run 89 by 22:03 UTC, when earlier runs
+  started within a minute of the last one ending).
+- **Still open:** deploy of change 1 (when the user asks); before change 2, a look at prod's `/docs/.layout`; F1's
+  embedding cost once the sections exist (F3).
+
+## 2026-12-26 (night) — efficiency sweep of the whole run, measured on prod (read-only; no code changed)
+
+The user asked for one systematic sweep: every step of a run and every admin query, measured on prod, ranked by cost,
+before any fix is picked. Findings are numbered in the order of what they cost the Live Camera/Breeze user first, then
+time, database work and money. Each has its evidence and what is still unknown. **Nothing here is fixed yet.**
+
+**How it was measured:** `claude_ro` through the tunnel with `PGOPTIONS=-c jit=off`; `pg_stat_*` counters cover
+2026-12-17 04:24 UTC (`pg_postmaster_start_time()`, the last Postgres restart) to 2026-12-26 21:55, 9.7 days and 14
+runs (75-88). `pg_stat_statements` is **not installed** (`pg_extension` has only plpgsql, vector, pg_trgm) but is
+available (`pg_available_extensions`); turning it on needs `shared_preload_libraries` on the pg command line and a
+Postgres restart, then `CREATE EXTENSION` by the owner. Until then per-query cost can only be inferred from table
+counters and EXPLAIN.
+
+### F1. One PDF the reader crashes on stops a brand's whole section build, every run: 42,499 tagged documents have no sections
+
+- **What the user loses:** 42,499 documents that were downloaded and tagged (tagging paid for) have never been cut
+  into sections, so Breeze and Live Camera cannot find them: 7,831 install manuals (196,061 pages), 2,786 service
+  manuals (115,794 pages), 3,520 parts lists, 20,681 spec sheets. Among the brands users ask about: American Standard
+  2,043, Johnson Controls 1,629, Gree 1,231, LG 937, York 309, Carrier 300, Nortek 276, Bosch 122, Trane 94, Daikin 91.
+  For scale the library has 53,941 live documents. 38,000 of the 42,499 were tagged on or after 2026-11-30.
+  Query: `kb.documents d WHERE state='tagged' AND doc_type IS NOT NULL AND NOT EXISTS (sections for d.id)`, grouped by
+  doc_type, by manufacturer, by week of `updated_at`.
+- **Evidence it is one crash per brand:** every run's `runs.summary->'needs_you'` has "sections for <brand> failed:
+  KeyError: 'text'" for 68-74 brands (runs 74-88; 72 in run 88) and "sections failed: KeyError: 'text'" for the closing
+  all-brands pass. 38,351 of the 42,499 waiting documents belong to those 72 brands; `sections_built` was 0 in 8 of the
+  last 11 runs.
+- **Cause, reproduced locally on a prod file** (Airtemp, document 12534, sha ce4e3c13..., a 20-page install manual,
+  read from the shared S3 library with `kb.read_original`): `textextract.py:154`, in `extract_layout`,
+  `_added(lines, [i["text"] for i in pages[n]])` raises KeyError when a page sent to OCR also holds a table item
+  (table items have `rows`, no `text`; the page gets there through the `unreadable_font` test on line 148).
+  `kb.read_original` only catches `ExtractError`, so the KeyError leaves `build_and_publish`, and `auto.py`'s `step`
+  reports it and moves on. The list is in document id order, so every document after the crashing one in that brand
+  is never reached: Airtemp's 12535-12546 wait behind 12534.
+- **Walked for two more brands (2026-12-26, later):** the real build list of each (the `build_and_publish` query with
+  prod's version 27/5dcd69aa, in id order) read locally with `kb.read_original`, stopping at the first error. Ruud:
+  470 documents in the list, the first one, document 386 (40 pages), raises the same KeyError at
+  `textextract.py:154`. Crosley: 380 in the list, the first one, document 34002 (30 pages), the same. So in all three
+  brands checked the crash is the first document of the list and nothing behind it is reached. Ruud's list also shows
+  the backlog is bigger than "never sectioned": only 8 of its 470 have no sections, the other 462 carry sections from
+  an older reader and wait for their rebuild. The count of such documents over all brands is not known (the query
+  passes the 10 s limit).
+- **Also wasted every run:** the crashing document is read again in every brand turn (40 s for 12534 locally) by each
+  of the 72 brands, and again in the closing pass.
+- **Not known:** how many distinct documents crash (at least one per failing brand; a fix will show the next kind of
+  crash, if any); how the first build of 12534 on 2026-11-07 got past it (its sections carry the older reader
+  27/ed9d80cc, so the OCR branch is newer than that build). The other 4,149 waiting documents sit in 14 brands whose
+  section step does not fail; why they wait is not checked yet.
+- **AI cost of a fix: none for sections** (free). The freed sections then need embedding: see F3.
+
+### F2. Postgres runs out of shared memory for parallel queries: coverage fails for 3-18 brands a run
+
+- `needs_you` carries "coverage for <brand> failed: DiskFull: could not resize shared memory segment ... to 16777216
+  bytes: No space left on device" (CONTEXT: parallel worker) 3-18 times a run in runs 75-88 (0 in run 74), and once
+  "embedding what last night built failed" with the same error (run 84). That is Docker's default 64 MB `/dev/shm`:
+  `docker-compose.prod.yml`'s pg service sets no `shm_size`. A brand whose coverage step fails gets no coverage row
+  and no gap-fill or site search that turn.
+- **Not known:** which query asks for the parallel workers (coverage.measure or gap_fill; needs EXPLAIN of each).
+
+### F3. Money caps stop the library: 22,413 documents wait for tagging, about 154,000 live sections have no vector
+
+- December (`ai_calls` since 12-01, by purpose): tagging $29.42 (96,069 batch calls, $0.0003 each), gap-fill $9.93
+  (818 searches, 343 returned links), website search $9.21 (243 brands, $0.038 each), embedding $5.00 (436,398
+  vectors), link check $1.40, host check $0.04. The $50 cap was reached on 2026-12-20, embedding's $5 on 2026-12-17;
+  runs 78-88 spent $0.00. The price table was checked against the Claude docs the same day (Haiku 5.5 $0.10 / $0.50
+  per million, 5x above 100,000 prompt tokens): the logged costs are right.
+- **Waiting now:** 22,413 documents in state `new` with no doc_type (200,794 pages); at December's $0.0003 a call that
+  is about $6.90 of tagging. Live sections about 892,515 (`pg_class.reltuples` of `sections_live_order`; the exact
+  count passes the 10 s limit) against 738,794 live vectors: about 154,000 sections Breeze's meaning search cannot
+  find, about $1.80 at December's rate ($5.00 / 436,398 = $0.0000115 a section).
+- **F1's backlog will need embedding too:** its section count is not known until the sections exist. At the library's
+  average (892,515 live sections / 53,941 live documents = 16.5) it would be about 700,000 sections, about $8; an
+  estimate, the waiting documents are mostly short spec sheets.
+- Not leaking (checked): 0 tagging answers at the 16,000-token limit (max 9,691), 3 rejected of 96,069, 252 pages
+  tagged more than once (0.3%).
+
+### F4. A start address that redirects to a site not approved costs a real request every turn: about 4 worker hours a run
+
+- **Tripp Lite, solved:** its 750 sitemap addresses on `tripplite.eaton.com` answer 302 to `www.eaton.com`
+  (`curl` with the crawler's name on one address, 2026-12-26: 302 -> `https://www.eaton.com/us/en-us/products/...`),
+  and `www.eaton.com` is `waiting` in `brand_domains` for Tripp Lite. `fetch.py` `_fetch` sends the request, follows
+  the redirect, and `_target` raises `_Refused("scope")` on the second hop. Run 88: 752 refused, 0 fetched, 2 h 18 min
+  (11 s each, the site gap). `hosts.last_request_at` for tripplite.eaton.com moved through its whole turn.
+- **Same pattern by timing (redirect not checked per brand):** Doosan Portable Power 264 refused in 47.5 min, Briggs &
+  Stratton 128 in 22 min, Arctic Spas 92 in 17.7 min, Philips 53 in 9.7 min, Federal Industries 38 in 5 min: all
+  about 11 s a refusal and 0 fetched. Together with Tripp Lite that is 4.0 of run 88's 4.67 worker hours in turns that
+  fetched nothing (of 35.4). Refusals that send nothing are fast: Amana 136 in 1.9 min, Omron 8,330 in 18 min.
+- **This corrects the 2026-12-26 build note below:** "a refusal sends no request" is false for a redirect refusal, so
+  the new 'refused' row with no `next_check_at` is still tried, with a request, every turn. The reason it stores will
+  be `scope`. No run has used the new code yet (run 88 ended 21:18 UTC, deployed 21:19, no run 89 at 22:03).
+- **The user's call per brand:** approve the redirect's site for the brand (Eaton's whole site would then be crawled
+  as Tripp Lite), or stop the start addresses.
+
+### F5. A site that answers 503 with a long Retry-After holds a worker for the whole 3-hour turn
+
+- Blue-White Industries: runs 80, 83, 84 and 88 each spent 3 h 00 min for 4-7 pages fetched (run 85: 1 h for 2);
+  its waiting pages carry `http_503`. `fetch.py` `_retry_gap` takes Retry-After up to 3,600 s and `_wait_gap` sleeps
+  it out in 10 s steps inside the worker, so one of the 5 workers does nothing else. 3 worker hours a run when it
+  happens (4 of the last 9 runs).
+- **Not known:** the Retry-After value the site sends (not stored; the home page answered 200 to the crawler's name on
+  2026-12-26 22:10 UTC).
+
+### F6. Hayward: 77% of its 3-hour turn goes to pages the site answers 403
+
+- Run 88: 1,034 requests, 794 failed. `pages` for Hayward: 7,830 `failed` with `http_403` (fail_count up to 5),
+  17,966 `queued`, 2,272 `over_limit`, nearly all on `www.hayward.com`; only 60 pages of that host were fetched in
+  run 88 (180 came from `commerce.hayward-pool-assets.com`). A 403 does not count as a site failure
+  (`host_failure` is 429 and 5xx only), so the site never rests. About 2.2 worker hours a run on 403s.
+- **Not known:** whether the 403 is for every address or for a kind of address (group `pages.url` by path prefix), and
+  how many of the 17,966 queued will also be 403.
+
+### F7. The coverage step scans kb.document_models with no usable index: seconds per brand, with parallel workers (the step F2 fails in)
+
+- `coverage.families` (`_COVERED_SQL`) and `store.HAS_NO_MANUAL_SQL` / `HAS_NO_DOCUMENT_SQL` filter
+  `document_models` by `manufacturer_id`, which has no index (only `(document_id, model_id)` and
+  `(model_key, document_id)`). EXPLAIN on prod for Lennox: a parallel seq scan of `document_models` and a
+  materialized seq scan of all 865,668 `public_models` rows, per family. Timed on prod (jit off): Goodman 0.87 s,
+  Lennox 6.7 s, Carrier over the 10 s limit. It runs in `measure` every turn for each of the 134 brands with a list,
+  again in `recount`, and in gap-fill.
+- Table counters since 2026-12-17: `document_models` 585,611 seq scans reading 130 billion rows; `public_models`
+  2,076 seq scans, 2.1 billion rows; `kb.documents` 56,720 seq scans, 2.4 billion; `kb.models` 16,619, 1.24 billion;
+  `document_urls` 20,665, 1.27 billion; `ai_calls_2026_12` 12,877, 1.46 billion. The database wrote 171 GB of temp
+  files (47,029 files) in 9.7 days with `work_mem` 4 MB.
+- **Not known:** the step's total time per run (no per-step timing is recorded), and which of the other seq-scanned
+  tables belong to which query; `pg_stat_statements` would say.
+
+### F8. Database memory and cleanup
+
+- `shared_buffers` 128 MB (default) in a 1 GB container; database 25 GB (`kb.sections` 7.1 GB, vectors 6.0 GB,
+  `page_text` 4.7 GB, `page_links` 4.0 GB, `pages` 1.4 GB). `pg_stat_io` since 12-17: client backends read 79.7 M
+  blocks (608 GB) and parallel workers 58.0 M (443 GB), 95 M buffer evictions, and backends wrote 3.2 M blocks and
+  made 1.24 M fsyncs themselves; cache hit 89.4%.
+- WAL: 61 GB in 9.7 days (6.3 GB a day), 8.2 M full-page images; `checkpoint_timeout` 300 s, `wal_compression` off.
+- `crawl.pages`: 1,093,738 updates in 9.7 days (113,000 a day, 29% HOT) for about 190,000 fetches, 5 autovacuums
+  (every 2 days), 132,625 dead rows, 56% of blocks all-visible. `kb.documents` 38% all-visible, `kb.models` 30%.
+- `crawl.hosts`: 1,302 rows, 574,729 updates, 868 autovacuums, 13 MB heap: every request updates the host row two
+  or three times and a robots.txt under about 2 kB sits inline, so it is rewritten each time.
+- Postgres restarted on 2026-12-17 04:24 UTC with crash recovery (`pg_stat_io` has a `startup` row with 64,786
+  reads). **Not known:** why (the container's memory cap is the first thing to check, on the server).
+- Unused since 12-17 (`pg_stat_user_indexes`, 0 scans): `sections_live_tsv` 446 MB, `page_text_sha` 215 MB,
+  `page_text_pkey` 56 MB, `public_models_pkey` 44 MB, `models_model_key_trgm` 12 MB; `crawl.crawl_runs_2026_11` 38 MB
+  holds no live rows. Not checked: whether Breeze or a monthly job uses any of them outside this window.
+
+### F9. One 3-hour turn per run leaves a fifth of the workers idle while 8 brands hold 55,000 waiting pages
+
+- Run 88: 403 turns, 283 under 1 s; 8 turns ended at the 3-hour limit and took 24.0 of the 35.4 worker hours (5,601
+  of 7,285 fetches). Waiting after the turn: Legrand 24,617, Hayward 20,238, IKEA 4,514, Toshiba 3,805, Turbo Air
+  2,427, Mammoth 1,351, Nortek 1,318. Workers were in a crawl 35.4 of 46.4 available hours (run 87: 39.3 of 57.8;
+  run 86: 39.8 of 55.9).
+- **Toshiba:** its turn fetched 469 pages in 3 h (23 s a page against the 10 s gap; `toshiba.com` only), and each
+  fetched page adds more queued pages than the turn clears (773 -> 3,805 over runs 81-88). 257 of its pages failed
+  `bad_content_type`. **Not known:** where the other 13 s a page goes (PDF reading, or the link check).
+- A backlogged brand gets 3 hours in each run of 9-11 hours, so its site is asked a third of the time the 10 s gap
+  would allow.
+
+### F10. The 40 minutes after the last brand turn (run 88: 20:38:40 -> 21:18:17)
+
+- 20:38:40 -> 21:02:05 (23 min): the last worker's steps after its crawl (tagging, sections, coverage);
+  `control.crawl_workers` shows worker 3 going idle at 21:02:05. Which step is not recorded.
+- 21:02 -> 21:10 (8 min): closing sections pass (fails on F1's document), word rarity, embedding, prune, misses.
+  `kb.word_rarity` is rebuilt whole when refreshed: 10.2 M row inserts and 10.0 M deletes since 12-17 for a
+  1.7 M row table.
+- 21:10:25 -> 21:13:25 (3 min): parse-issue scan (`issue_checks` rows stamped 21:10:25; `issue_report` 21:13:25).
+- 21:13:25 -> 21:18:17 (5 min): `kb.check`. Its duplicate test joins live documents on manufacturer and title:
+  1,461,709 candidate pairs on prod, 1,166,628 of them one title (Secop "Technical Data Compressor", 1,528
+  documents), and `_shared_text` reads both documents' sections for each pair that also has the same models. The
+  result (19,232 pairs) is only printed, first 10, in the run report.
+- **Not known:** the split inside each window; a per-step time in `runs.summary` would settle all of F10.
+
+### F11. Admin Equipment page (prod, jit off, real columns selected)
+
+- Brands tab: main query 0.58 s, `brand_coverage` 0.11 s, `brand_manuals` 2.9-3.3 s (the slow one left).
+- Runs tab: 60 runs with report and summary, 10.2 MB per load (0.24 s in the database; 85 kB report + 85 kB summary a
+  run). Parse issues tab: 2,300 rows, 0.87 MB. Hosts 0.26 MB, start pages, workers, settings: under 0.25 s each.
+- `control.brand_status`'s slow columns (`crawl_state`, `pages_waiting`, `manuals`): the only reader left is the
+  admin controller, which no longer selects them (HVACApp 4cf2434b); crawler tests still read them. `./crawl status`
+  (`brands.py:222`) has its own SQL.
+
+### F12. Smaller items
+
+- **Run output:** the Dockerfile sets `PYTHONDONTWRITEBYTECODE` but not `PYTHONUNBUFFERED`, so a run's printed output
+  stays in the buffer until the process ends.
+- **`pg_stat_statements`:** see the top of this entry; it is the one change that would turn the "not known" lines of
+  F7, F8 and F10 into numbers.
+- **Not swept yet:** sitemaps (requests per run), host judging, uploads, link check per page, PDF reading time per
+  page, S3 requests, disk in the docs cache volume, memory of the crawler container. `crawl.brand_turns` times only
+  the crawl, so the other steps of a turn have no time recorded.
+
 ## 2026-12-26 (built, local, not deployed) — refused addresses keep a row; a cheap Brands tab status (0045)
 
 - **Crawler:** `crawl.py` `_StartCrawl._refused` (called from `_visit`): a refused fetch now keeps a 'refused' row with

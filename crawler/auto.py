@@ -28,6 +28,7 @@ import json
 import os
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -39,13 +40,29 @@ CRAWL_WORKERS = 5  # brands crawled at once (user 2026-11-06); each site still g
 # Every turn has an end (user 2026-11-16, prod run 36 sat 6.5 hours on Grundfos): a brand's loops stop at TURN_LIMIT
 # (the rest is picked up next run), and a worker still not back STUCK_GRACE after that is left behind.
 TURN_LIMIT = timedelta(hours=3)
-STUCK_GRACE = timedelta(minutes=30)
+STUCK_GRACE = timedelta(minutes=90)  # past the turn: the other workers' sections waited for, and its own (SECTIONS_LIMIT)
+# A turn's sections have their own time: on the turn's, a brand whose crawl took all of it built none (prod 2026-12-26:
+# 8 brands, 4,141 documents), and one with thousands waiting would hold the other workers, who build one at a time. The
+# closing pass takes what is left, for a while: nothing is crawled meanwhile. The rest waits for the next run.
+SECTIONS_LIMIT = timedelta(minutes=15)
+CLOSING_SECTIONS_LIMIT = timedelta(hours=1)
+STEP_MIN_SECONDS = 1  # a brand's shorter steps are not kept: 400 brands a run, and the admin page loads the summary
 
 
 def _rows(conn, sql, args=()):
     with conn.cursor() as cur:
         cur.execute(sql, args)
         return cur.fetchall() if cur.description else []
+
+
+@contextmanager
+def _timed(seconds, kind):
+    """Adds how long the block took to seconds[kind], also when it fails."""
+    began = time.monotonic()
+    try:
+        yield
+    finally:
+        seconds[kind] = seconds.get(kind, 0) + time.monotonic() - began
 
 
 def _utcnow():
@@ -63,8 +80,8 @@ def run_going(conn):
 def run_auto(conn, *, fetcher, link_checker=None, ai_client=None, embedder=None, owner_connect=None, commit=None,
              sleep=time.sleep, now=None, max_pages=AUTO_MAX_PAGES, wait_seconds=WAIT_SECONDS,
              poll_seconds=POLL_SECONDS, public_lists=True, stop_at=None, clock=None, recheck=None, workers=1, connect=None,
-             make_fetcher=None):
-    """Returns the run's summary: state ('done' or 'skipped'), run_id, brands {name: {...}}, documents_added,
+             make_fetcher=None, disk_low=None):
+    """disk_low() true ends the run cleanly (crawler/disk.py). Returns the run's summary: state ('done' or 'skipped'), run_id, brands {name: {...}}, documents_added,
     documents_retired, embedded, ai_spent, needs_you [lines], interrupted_runs."""
     commit = commit or (lambda: None)
     if not _rows(conn, "SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,))[0][0]:
@@ -76,6 +93,7 @@ def run_auto(conn, *, fetcher, link_checker=None, ai_client=None, embedder=None,
     timed = stop_at is not None or recheck is not None
     if timed:  # P24: the nightly window (stop_at is 6 AM Pacific, in UTC); a run by hand has none
         window.set_stop(stop_at, clock, recheck)
+    window.watch_disk(disk_low)
     try:
         # now: a datetime fixes the clock for the whole run (tests), a function is the clock; by default the real one.
         # Steps that count this month's money read it at the time (2026-11-29: a run going at midnight on the 1st kept
@@ -87,6 +105,7 @@ def run_auto(conn, *, fetcher, link_checker=None, ai_client=None, embedder=None,
     finally:
         if timed:
             window.clear()
+        window.watch_disk(None)
         _rows(conn, "SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
 
 
@@ -104,12 +123,15 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
     from crawler import clock as window
     summary = {"stop_at": window._stop_at, "state": "done", "run_id": run_id, "brands": {}, "needs_you": [],
                "interrupted_runs": interrupted,
-               "embedded": 0, "pruned": None, "hosts": []}
+               "embedded": 0, "pruned": None, "hosts": [],
+               "seconds": {}, "seconds_all_brands": {}}  # step -> seconds: the run's own steps; every brand's, added up
 
-    def stepper(conn, commit):
-        def step(name, work):
+    def stepper(conn, commit, seconds):
+        """step(name, work, kind): kind is the step's name in the times, the same for every brand."""
+        def step(name, work, kind=None):
             try:
-                return work()
+                with _timed(seconds, kind or name):
+                    return work()
             except Exception as exc:  # one step failing is reported; the rest of the run goes on
                 conn.rollback()
                 summary["needs_you"].append(f"{name} failed: {exc.__class__.__name__}: {str(exc)[:200]}")
@@ -118,7 +140,7 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
                 commit()
         return step
 
-    step = stepper(conn, commit)
+    step = stepper(conn, commit, summary["seconds"])
 
     def month_start():
         return current().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -180,7 +202,8 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
             return queue.pop(0) if queue else None
 
     def turn(conn, fetcher, commit, brand_id, name, budget, discovered):
-        step = stepper(conn, commit)
+        seconds = {}
+        step = stepper(conn, commit, seconds)
         _rows(conn, "UPDATE brands SET last_turn_run = %s WHERE id = %s", (run_id, brand_id))
         commit()
         spent = _rows(conn, "SELECT COALESCE(SUM(cost_usd), 0) FROM ai_calls WHERE brand_id = %s AND created_at >= %s",
@@ -192,37 +215,55 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
             summary["needs_you"].append(f"{name} has spent its ${budget} AI budget this month (${spent:.2f}): crawling "
                                         "goes on, tagging waits for next month or a higher budget")
         if not discovered and not over and ai_client is not None:
-            step(f"finding where {name} publishes", lambda: _discover(conn, ai_client, brand_id, name, summary))
-        step(f"judging hosts for {name}", lambda: _hosts(conn, ai_client, brand_id, name, over, summary))
+            step(f"finding where {name} publishes", lambda: _discover(conn, ai_client, brand_id, name, summary),
+                 "finding where it publishes")
+        step(f"judging hosts for {name}", lambda: _hosts(conn, ai_client, brand_id, name, over, summary),
+             "judging hosts")
         crawled = step(f"crawling {name}", lambda: _crawl(conn, fetcher, name, max_pages,
-                                                          None if over else link_checker, commit, run_id))
+                                                          None if over else link_checker, commit, run_id),
+                       "crawling")
         if crawled:
+            for part, took in crawled.get("seconds", {}).items():
+                seconds[f"crawl: {part}"] = took
             row.update({k: crawled.get(k, 0) for k in ("fetched", "not_modified", "failed", "refused")})
         names[brand_id] = name
-        with one_ai:
+        with _timed(seconds, "waiting to tag"):
+            one_ai.acquire()
+        try:
             if not over and ai_client is not None:  # += : another worker may have counted answers in already
-                row["tagged"] += step(f"tagging {name}", lambda: _tag(conn, ai_client, name, commit)) or 0
+                row["tagged"] += step(f"tagging {name}", lambda: _tag(conn, ai_client, name, commit), "tagging") or 0
             # answers that came back for any brand, this one's or an earlier one's, go live in this turn: no brand
             # waits for its own answers before the next is crawled (prod run 6, 2026-11-01)
             came_back = (step("collecting tagging answers", lambda: _collect_answers(conn, ai_client, commit)) or {}
                          if ai_client is not None else {})
             _count_tagged(summary, names, came_back)
             answered.update(came_back)
+        finally:
+            one_ai.release()
         from crawler.kb import build_and_publish
-        with one_build:
-            for built_for in [brand_id] + [b for b in came_back if b != brand_id]:
-                mine = step(f"sections for {names.get(built_for, name)}",
-                            lambda: build_and_publish(conn, brand_id=built_for, after_document=commit))
-                summary["sections_built"] += (mine or {}).get("built", 0)
-        step(f"host trials for {name}", lambda: _trials(conn, brand_id, name, summary))
+        with _timed(seconds, "waiting to build"):
+            one_build.acquire()
+        try:
+            with window.for_at_most(SECTIONS_LIMIT):
+                for built_for in [brand_id] + [b for b in came_back if b != brand_id]:
+                    mine = step(f"sections for {names.get(built_for, name)}",
+                                lambda: build_and_publish(conn, brand_id=built_for, after_document=commit), "sections")
+                    summary["sections_built"] += (mine or {}).get("built", 0)
+        finally:
+            one_build.release()
+        step(f"host trials for {name}", lambda: _trials(conn, brand_id, name, summary), "host trials")
         row["coverage"] = step(f"coverage for {name}", lambda: _coverage(
             conn, fetcher if public_lists else None, None if over else ai_client, brand_id, name, first_document,
-            run_id, current(), commit))
+            run_id, current(), commit), "coverage")
         row["waiting_for_ai"] = _rows(conn, "SELECT COUNT(*) FROM pages WHERE brand_id = %s AND ai_batch_id IS NOT NULL",
                                       (brand_id,))[0][0]
         # The admin page's "Download for Claude" hands over the stored fix list, so it follows the problems found
         # during the day, not just the night's scan (user 2026-11-07).
         step("parse issue list", lambda: _report_if_stale(conn, commit))
+        row["seconds"] = {kind: round(took, 1) for kind, took in seconds.items() if took >= STEP_MIN_SECONDS}
+        with together:
+            for kind, took in seconds.items():
+                summary["seconds_all_brands"][kind] = summary["seconds_all_brands"].get(kind, 0) + took
 
     def work(conn, fetcher, commit, showing=lambda name: None):
         while (brand := take()) is not None:
@@ -248,7 +289,7 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
         for brand_id, name in _rows(conn, "SELECT DISTINCT b.id, b.name FROM control.uploads u JOIN pages p ON p.id = "
                                           "u.page_id JOIN brands b ON b.id = p.brand_id WHERE b.status <> 'active' AND "
                                           "(p.extraction_status = 'waiting' OR p.ai_batch_id IS NOT NULL) ORDER BY b.id"):
-            step(f"tagging uploads of {name}", lambda: _tag(conn, ai_client, name, commit))
+            step(f"tagging uploads of {name}", lambda: _tag(conn, ai_client, name, commit), "tagging uploads")
         # the one wait of the night: for answers still out, until they are all in, the wait is over or it is 6 AM
         came_back = step("waiting for tagging answers", lambda: _wait_for_answers(
             conn, ai_client, commit, sleep, wait_seconds, poll_seconds)) or {}
@@ -261,11 +302,12 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
                                                     "NOT NULL", (brand_id,))[0][0]
         from crawler.coverage import recount
         for brand_id in sorted(answered):
-            step(f"coverage again for {names.get(brand_id, brand_id)}", lambda: recount(conn, brand_id))
+            step(f"coverage again for {names.get(brand_id, brand_id)}", lambda: recount(conn, brand_id), "coverage again")
 
     from crawler.kb import build_and_publish, check
     # whatever no turn built (uploads, a re-read after a reader change); each stops at the stop time by itself
-    built = step("sections", lambda: build_and_publish(conn, after_document=commit))
+    with window.for_at_most(CLOSING_SECTIONS_LIMIT):
+        built = step("sections", lambda: build_and_publish(conn, after_document=commit))
     summary["sections_built"] += (built or {}).get("built", 0)
     from crawler.kb import refresh_word_rarity
     step("word rarity", lambda: refresh_word_rarity(conn))  # after every step above that turns sections on or off
@@ -298,6 +340,12 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
                                       (first_call,))[0][0])
     summary["ai_spent_month"] = float(_rows(conn, "SELECT COALESCE(SUM(cost_usd), 0) FROM ai_calls WHERE created_at >= %s",
                                             (month_start(),))[0][0])
+    for seconds in (summary["seconds"], summary["seconds_all_brands"]):
+        seconds.update({kind: round(took, 1) for kind, took in seconds.items()})
+    if window.disk_stopped():
+        from crawler.disk import LIMIT_GB, RESUME_GB
+        summary["needs_you"].insert(0, f"stopped early: the server's disk had less than {LIMIT_GB} GB free. The crawler "
+                                       f"starts again by itself once {RESUME_GB} GB is free")
     text = _report(summary, now)
     _rows(conn, "UPDATE runs SET state = 'done', finished_at = now() AT TIME ZONE 'UTC', summary = %s, report = %s "
                 "WHERE id = %s", (json.dumps(summary, default=str), text, run_id))
@@ -547,6 +595,10 @@ def _prune(owner_connect):
         owner.close()
 
 
+def _took(seconds):
+    return f"{seconds / 3600:.1f} h" if seconds >= 3600 else f"{seconds / 60:.0f} min" if seconds >= 60 else f"{seconds:.0f} s"
+
+
 def _report(summary, now):
     lines = [f"Crawler run {summary['run_id']}, started {now:%Y-%m-%d %H:%M} UTC"]
     if summary.get("interrupted_runs"):
@@ -593,6 +645,11 @@ def _report(summary, now):
     if summary.get("hosts"):
         lines.append("Hosts decided by the crawler:")
         lines += [f"- {line}" for line in summary["hosts"]]
+    for words, seconds in (("in brands' turns", summary.get("seconds_all_brands")),
+                           ("in the run's own steps", summary.get("seconds"))):
+        longest = sorted((seconds or {}).items(), key=lambda kv: -kv[1])[:12]
+        if any(took >= 1 for _, took in longest):
+            lines.append(f"Time {words}: " + ", ".join(f"{kind} {_took(took)}" for kind, took in longest if took >= 1))
     lines.append(f"AI spent: ${summary['ai_spent']:.4f} this run, ${summary['ai_spent_month']:.2f} this month")
     lines.append("Needs you: " + ("nothing" if not summary["needs_you"] else ""))
     lines += [f"- {line}" for line in summary["needs_you"]]

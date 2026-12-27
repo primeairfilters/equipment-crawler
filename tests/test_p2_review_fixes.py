@@ -144,11 +144,14 @@ def test_robots_redirected_to_a_refused_host_means_blocked(ruud):
 # ---------------------------------------------------------------- Retry-After ceiling
 
 def test_retry_after_is_capped_at_one_hour(ruud):
+    # a wait past RETRY_WAIT_MAX rests the site instead of holding the worker (2026-12-26); the ceiling still holds
     ruud.site.route("/busy", b"slow down", status=429, headers={"Retry-After": "86400"})
     assert get(ruud, "/busy").reason == "http_429"
-    get(ruud, "/p")
-    waited = (ruud.site.hits("/p")[0]["t"] - ruud.site.hits("/busy")[0]["t"]).total_seconds()
-    assert 3600 <= waited <= 3601
+    assert get(ruud, "/p").reason == "rest"
+    ruud.clock.advance(3590)
+    assert get(ruud, "/p").reason == "rest"
+    ruud.clock.advance(12)
+    assert get(ruud, "/p").outcome == "fetched"
 
 
 # ---------------------------------------------------------------- failure count after a rest

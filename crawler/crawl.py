@@ -12,6 +12,7 @@ the library, and every PDF becomes a document. A feed start address is a JSON do
 import hashlib
 import heapq
 import re
+import time
 from urllib.parse import quote, unquote, urldefrag, urljoin, urlsplit, urlunsplit
 
 from selectolax.lexbor import LexborHTMLParser
@@ -21,12 +22,17 @@ from crawler import library
 from crawler.brands import UnknownTarget, find_brand
 from crawler.documents import record_pdf
 from crawler.feeds import feed_links, feed_prefix
+from crawler.fetch import RECHECK_AFTER, RETRY_FAILED_AFTER
 from crawler.hosts import in_scope, normalize_host
 from crawler.rules import (LEARN_AFTER, Decision, Keyword, decide, is_not_document, is_pdf_link, is_valid_keyword,
                            load_keywords, parent_folder)
 from crawler.textextract import index_page
 
 PDF_FIRST, PREFERRED, OTHER = 0, 1, 2
+# This many 403s in a row on one page's filtered versions (its address with a ?) end them for the turn: www.hayward.com
+# answers 403 to every pool-pumps.html?total_hp=... and 200 to every plain address (prod 2026-12-26: 7,828 failed, 17,516
+# queued, 77% of its 3-hour turns). A few are asked again each turn, so a site that opens up is noticed.
+TURNED_AWAY_AFTER = 5
 _ARTICLE_LD = re.compile(r'"@type"\s*:\s*"(NewsArticle|BlogPosting|Article)"')
 
 
@@ -109,7 +115,8 @@ def run(conn, fetcher, *, brand=None, max_pages=2000, after_page=None, link_chec
     """Each active brand's turn (CRAWLER_WORK_LIST.md): its work comes from `pages`, and links are followed only on pages
     fetched in the turn. max_pages caps the brand's turn (None: no cap, the automatic run's 3-hour turn ends it). Feed
     start addresses (JSON document APIs) keep the walk below, start by start."""
-    summary = {"fetched": 0, "not_modified": 0, "failed": 0, "refused": 0}
+    summary = {"fetched": 0, "not_modified": 0, "failed": 0, "refused": 0, "seconds": {"reading": 0, "link check": 0}}
+    before = dict(fetcher.seconds)  # the worker's fetcher goes on from brand to brand
     if brand is not None:
         brand_id = find_brand(conn, brand)
         if brand_id is None:
@@ -129,6 +136,7 @@ def run(conn, fetcher, *, brand=None, max_pages=2000, after_page=None, link_chec
                 break
             _StartCrawl(conn, fetcher, brand_id, start_id, url, depth, kind, keywords, set(), link_checker,
                         max_pages or 2000, after_page, summary).go()
+    summary["seconds"].update({part: took - before[part] for part, took in fetcher.seconds.items()})
     return summary
 
 
@@ -249,7 +257,9 @@ class _StartCrawl:
             if result.url and _seen_key(result.url) != _seen_key(url):
                 self.seen.add(_seen_key(result.url))  # a redirect's target is not fetched again this run
             if result.outcome == "refused":
-                self._refused(url, depth, parent_id, (result.reason or "")[:40] or None)
+                self._refused(url, depth, parent_id, (result.reason or "")[:40] or None,
+                              result.url if result.asked else None)
+            began = time.monotonic()
             if result.body and result.mime:
                 library.keep(self.conn, result.body, result.mime)
             if result.outcome == "fetched":
@@ -267,10 +277,14 @@ class _StartCrawl:
                         links = extract_links(result.body, result.url)
                         context = page_context(result.body, result.url)
                         self._search_form(result.url or url, result.body)
+            elif result.same_as is not None:  # a redirect to a page already read: its links, if this one reaches deeper
+                if self._deeper(result.same_as):
+                    page_id, links = result.same_as, self._known_children(result.same_as)
             elif result.outcome == "not_modified":
                 if result.is_pdf and result.body:
                     record_pdf(self.conn, self.brand_id, page_id, url, result.body)
                 links = self._known_children(page_id)
+            self.summary["seconds"]["reading"] += time.monotonic() - began  # kept, its text read, its links taken out
         if page_id is not None and links:
             if not context["title"]:
                 title = _rows(self.conn, "SELECT title FROM page_text WHERE page_id = %s AND page_number = 1", (page_id,))
@@ -316,6 +330,9 @@ class _StartCrawl:
                 self.conn, "SELECT 1 FROM site_search_templates WHERE brand_id = %s AND host = %s", (self.brand_id, host)):
             self.search_hosts.add(host)
 
+    def _deeper(self, page_id):
+        return True  # the walk goes by depth, not by steps kept on the page (_BrandTurn)
+
     def _known_children(self, page_id):
         """The links already recorded on this page, so a page that is not read again still leads to its children."""
         if page_id is None:
@@ -324,10 +341,22 @@ class _StartCrawl:
             self.conn, "SELECT t.url, l.link_text FROM page_links l JOIN pages t ON t.id = l.to_page_id "
                        "WHERE l.from_page_id = %s ORDER BY t.id", (page_id,))]
 
-    def _refused(self, url, depth, parent_id, why):
+    def _refused(self, url, depth, parent_id, why, landed=None):
         """A refused fetch (robots.txt, a site not approved, a resting site) keeps a 'refused' row saying why. A start
         address had no row, so it looked never visited forever and the reason was lost (2026-12-26 prod: 1,024 start
-        addresses on 80 brands). A page fetched before keeps its row as it is. It is tried again on the next turn."""
+        addresses on 80 brands). A page fetched before keeps its row as it is. It is tried again on the next turn.
+
+        landed: where a request that went out was refused (a redirect to a site not approved). Asking again costs a
+        request each time (prod run 88: Tripp Lite's 750 addresses, 2 h 18 min, nothing fetched), so it waits, also for a
+        page fetched before, and landed is kept: approving that site ends the wait (_release_refused)."""
+        again = None
+        if landed is not None:
+            again = self.fetcher.now() + (RECHECK_AFTER if why == "scope" else RETRY_FAILED_AFTER)
+            landed = landed[:2000]
+            if _rows(self.conn, "UPDATE pages SET fail_reason = %s, final_url = %s, next_check_at = %s WHERE brand_id = %s "
+                                "AND url_sha = %s AND fetched_at IS NOT NULL RETURNING 1",
+                     (why, landed, again, self.brand_id, _sha(url))):
+                return
         try:
             host_id = self.fetcher._host_row(normalize_host(urlsplit(url).hostname or ""))["id"]
         except ValueError:  # not an address with a host name: only an existing row is marked
@@ -335,10 +364,21 @@ class _StartCrawl:
                              "AND url_sha = %s AND fetched_at IS NULL", (why, self.brand_id, _sha(url)))
             return
         _rows(self.conn,
-              "INSERT INTO pages (brand_id, host_id, start_url_id, parent_id, url, url_sha, depth, fetch_state, fail_reason) "
-              "VALUES (%s, %s, %s, %s, %s, %s, %s, 'refused', %s) ON CONFLICT (brand_id, url_sha) DO UPDATE "
-              "SET fetch_state = 'refused', fail_reason = EXCLUDED.fail_reason WHERE pages.fetched_at IS NULL",
-              (self.brand_id, host_id, self.start_id, parent_id, url, _sha(url), depth, why))
+              "INSERT INTO pages (brand_id, host_id, start_url_id, parent_id, url, url_sha, depth, fetch_state, fail_reason, "
+              "final_url, next_check_at) VALUES (%s, %s, %s, %s, %s, %s, %s, 'refused', %s, %s, %s) "
+              "ON CONFLICT (brand_id, url_sha) DO UPDATE SET fetch_state = 'refused', fail_reason = EXCLUDED.fail_reason, "
+              "final_url = EXCLUDED.final_url, next_check_at = EXCLUDED.next_check_at WHERE pages.fetched_at IS NULL",
+              (self.brand_id, host_id, self.start_id, parent_id, url, _sha(url), depth, why, landed, again))
+
+    def _release_refused(self):
+        """Pages waiting because they redirect to a site not approved are due now if that site has been approved since."""
+        now = self.fetcher.now()
+        ready = [row_id for row_id, landed in _rows(
+            self.conn, "SELECT id, final_url FROM pages WHERE brand_id = %s AND fetch_state IN ('refused', 'fetched') "
+                       "AND fail_reason = 'scope' AND final_url IS NOT NULL AND next_check_at > %s", (self.brand_id, now))
+            if in_scope(landed, self.approved)]
+        if ready:
+            _rows(self.conn, "UPDATE pages SET next_check_at = %s WHERE id = ANY (%s)", (now, ready))
 
     # ------------------------------------------------------------ links
 
@@ -447,9 +487,11 @@ class _StartCrawl:
     def _ask(self, from_id, depth, unsure, context):
         asked = [(url, text) for url, text, _, _ in unsure]
         answers = {}
+        began = time.monotonic()
         if self.link_checker is not None:
             answers = self.link_checker.check(self.conn, self.brand_id, from_id,
                                               {k: context.get(k, "") for k in ("url", "title", "heading")}, asked)
+        self.summary["seconds"]["link check"] += time.monotonic() - began
         touched = set()
         for url, text, row_id, fetched in unsure:
             answer = answers.get(url)
@@ -510,6 +552,12 @@ RELINK, NEW_PDF, NEW_PAGE, RECHECK, REFUSED = -1, 0, 1, 2, 3  # D10: new PDFs, n
 def _steps_ok(steps, url):
     """Links are followed while steps are left, and a PDF one step past (a dead end linked from a page already read)."""
     return steps is not None and (steps >= 0 or (steps == -1 and is_pdf_link(url)))
+
+
+def _filtered_list(url):
+    """The address without its ? part, for a web page asked for with one; None for any other address."""
+    page, asked, _ = url.partition("?")
+    return page if asked and not is_pdf_link(url) else None
 
 
 def _brand_active(conn, brand_id):
@@ -592,6 +640,8 @@ class _BrandTurn(_StartCrawl):
         self.heap, self.order = [], 0
         self.search_hosts = set()
         self.child_steps, self.child_depth = 0, 1
+        self.resting, self.held = {}, {}  # host -> when its rest ends; host -> the turn's items waiting for that
+        self.turned_away = {}  # a page's address without its ? part -> 403s in a row on its filtered versions
 
     # ------------------------------------------------------------ the list
 
@@ -664,6 +714,26 @@ class _BrandTurn(_StartCrawl):
         self._set(row_id, False, decision, "queued" if decision.verdict == "crawl" else decision.state)
         return decision.verdict == "crawl"
 
+    def _deeper(self, page_id):
+        """True when this turn's link gives a page already read more steps than any link before it (D9)."""
+        steps = self.child_steps + 1
+        return bool(_rows(self.conn, "UPDATE pages SET steps_left = %s WHERE id = %s AND (steps_left IS NULL OR "
+                                     "steps_left < %s) RETURNING 1", (steps, page_id, steps)))
+
+    def _already_read(self):
+        """A waiting address that another page redirected to was read then: it is that page, so it takes its next check
+        instead of being fetched again (prod 2026-12-26: all 3,805 of Toshiba's waiting pages, about 800 on other brands).
+        One that allows more steps than the page that led to it still waits: its links go deeper."""
+        _rows(self.conn,
+              "UPDATE pages w SET fetch_state = 'fetched', fetched_at = f.fetched_at, next_check_at = f.next_check_at, "
+              "content_sha = f.content_sha, final_url = w.url, http_status = 200, extraction_status = 'skipped' "
+              "FROM pages f LEFT JOIN start_urls fs ON fs.id = f.start_url_id, start_urls ws "
+              "WHERE f.brand_id = %s AND w.brand_id = f.brand_id AND w.url = f.final_url AND w.id <> f.id "
+              "AND f.fetch_state = 'fetched' AND NOT f.is_pdf AND f.content_sha IS NOT NULL AND f.next_check_at > %s "
+              "AND w.fetch_state IN ('queued', 'over_limit') AND w.fetched_at IS NULL AND ws.id = w.start_url_id "
+              "AND COALESCE(w.steps_left, COALESCE(ws.depth, 3) - w.depth) <= "
+              "COALESCE(f.steps_left, COALESCE(fs.depth, 3) - f.depth)", (self.brand_id, self.fetcher.now()))
+
     def _release_held(self):
         """A host approved (by the AI host judge before this turn, by you, or a trial topped up): its PDFs held as out of
         scope join the list (the walk used to find them). Returns the rows released."""
@@ -711,10 +781,12 @@ class _BrandTurn(_StartCrawl):
         turn_id = _rows(self.conn, "INSERT INTO brand_turns (run_id, brand_id, started_at) VALUES (%s, %s, %s) "
                                    "RETURNING id", (self.run_id, self.brand_id, started))[0][0]
         self._release_held()
+        self._release_refused()
+        self._already_read()
         self._ask_waiting()
         self._load()
         fetched = 0
-        while self.heap:
+        while self._rested() or self.heap:
             item = heapq.heappop(self.heap)
             url, steps, depth, parent_id, start_id, relink_id = item[4:]
             if relink_id is None:
@@ -728,6 +800,8 @@ class _BrandTurn(_StartCrawl):
                 heapq.heappush(self.heap, item)  # judged again after the PDFs that came into scope
                 continue
             if relink_id is None:
+                if self._rests(item, url) or self.turned_away.get(_filtered_list(url), 0) >= TURNED_AWAY_AFTER:
+                    continue
                 self.seen.add(_seen_key(url))
             fetched += self._take(url, steps, depth, parent_id, start_id, relink_id)
         waiting = _rows(self.conn, "SELECT COUNT(*) FROM pages p JOIN start_urls s ON s.id = p.start_url_id "
@@ -735,6 +809,27 @@ class _BrandTurn(_StartCrawl):
                                    "AND p.decision IS DISTINCT FROM 'skip'", (self.brand_id,))[0][0]
         _rows(self.conn, "UPDATE brand_turns SET finished_at = %s, pages_fetched = %s, pages_waiting = %s WHERE id = %s",
               (self.fetcher.now(), fetched, waiting, turn_id))
+
+    def _rests(self, item, url):
+        """True for a page of a resting site: held until the rest ends if the turn lasts that long, else left as it is for
+        the next turn. The worker goes on with the brand's other sites (Blue-White held one for 3 hours a run)."""
+        host, now = (urlsplit(url).hostname or "").lower(), self.fetcher.now()
+        if host not in self.resting:
+            row = _rows(self.conn, "SELECT rest_until FROM hosts WHERE host = %s AND rest_until > %s", (host, now))
+            if not row:
+                return False
+            self.resting[host] = row[0][0]
+        self.held.setdefault(host, []).append(item)
+        return True
+
+    def _rested(self):
+        """Puts back the pages of every site whose rest is over. True when there were any."""
+        over = [host for host, until in self.resting.items() if until <= self.fetcher.now()]
+        for host in over:
+            del self.resting[host]
+            for item in self.held.pop(host, []):
+                heapq.heappush(self.heap, item)
+        return bool(over)
 
     def _take(self, url, steps, depth, parent_id, start_id, relink_id):
         self.start_id = start_id
@@ -749,6 +844,11 @@ class _BrandTurn(_StartCrawl):
         if not self.fetcher.due_info(self.brand_id, url)[0]:
             return 0  # read under another spelling earlier in the turn
         attempted = self._visit(url, depth or 0, parent_id, "page")
+        page = _filtered_list(url)
+        if page and attempted:
+            state = _rows(self.conn, "SELECT fetch_state, http_status FROM pages WHERE brand_id = %s AND url_sha = %s",
+                          (self.brand_id, _sha(url)))
+            self.turned_away[page] = self.turned_away.get(page, 0) + 1 if state and state[0] == ("failed", 403) else 0
         _rows(self.conn, "UPDATE pages SET steps_left = %s WHERE brand_id = %s AND url_sha = %s "
                          "AND (steps_left IS NULL OR steps_left < %s)", (steps, self.brand_id, _sha(url), steps))
         return attempted

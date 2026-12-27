@@ -78,3 +78,14 @@ def test_an_ai_call_lands_in_its_month_partition(runtime_conn):
     q(runtime_conn, "INSERT INTO ai_calls (purpose, model, cost_usd, created_at) VALUES ('probe', 'm', 0, %s)", (when,))
     where = q(runtime_conn, "SELECT tableoid::regclass::text FROM ai_calls WHERE purpose = 'probe' AND created_at = %s", (when,))
     assert where[0][0] == f"ai_calls_{when:%Y_%m}"  # crawl is on the search path, so the name prints without it
+
+
+def test_the_prod_database_has_room_for_parallel_queries():
+    # Docker gives a container 64 MB of /dev/shm; three gap-fill queries at once filled it on prod ("could not resize
+    # shared memory segment", 3-18 brands a run, 2026-12-17 to 26). Reproduced locally with 1, 3 and 5 sessions.
+    import re
+    from pathlib import Path
+    text = (Path(__file__).resolve().parent.parent / "docker-compose.prod.yml").read_text()
+    pg = text.split("\n  pg:\n")[1].split("\n  crawler:\n")[0]
+    size = re.search(r"^    shm_size: (\d+)m$", pg, re.M)
+    assert size and int(size[1]) >= 256, pg

@@ -377,6 +377,64 @@ def test_a_build_that_could_not_read_the_original_says_so(runtime_conn, tmp_path
     assert [d for d, _ in summary["fallback"]] == [doc]
 
 
+def _kept_pdf(conn, tmp_path, brand_id, word):
+    """A tagged document with its stored text and an original in the library (the bytes are never really read)."""
+    from p3support import make_doc
+    page_id = make_doc(conn, brand_id, [words(400, word), words(400, word + "two")])
+    sha = q(conn, "SELECT content_sha FROM pages WHERE id = %s", (page_id,))[0][0]
+    (tmp_path / f"{sha}.pdf").write_bytes(b"%PDF-1.4 " + word.encode())
+    doc, _, _ = document(conn, sha=sha)
+    q(conn, "INSERT INTO document_urls (document_id, page_id, url) VALUES (%s, %s, %s)", (doc, page_id, f"http://p3.test/{word}"))
+    return doc
+
+
+def _reader_that_crashes_on(monkeypatch, word):
+    import crawler.kb
+
+    def layout(data, **limits):
+        if word.encode() in data:
+            raise KeyError("text")  # a bug in the reader's own code, not an ExtractError
+        return PAGES
+    monkeypatch.setattr(crawler.kb, "extract_layout", layout)
+
+
+def test_a_pdf_the_reader_crashes_on_does_not_stop_the_documents_after_it(runtime_conn, tmp_path, monkeypatch):
+    # prod 2026-12-26: one KeyError in the reader ended a brand's whole section build, every run, for 72 brands;
+    # 42,499 tagged documents behind those PDFs never got sections
+    from crawler.kb import build_and_publish
+    name, brand_id = new_brand(runtime_conn)
+    monkeypatch.setenv("DOCS_DIR", str(tmp_path))
+    crashing, after = _kept_pdf(runtime_conn, tmp_path, brand_id, "crash"), _kept_pdf(runtime_conn, tmp_path, brand_id, "fine")
+    _reader_that_crashes_on(monkeypatch, "crash")
+    summary = build_and_publish(runtime_conn, brand_id=brand_id)
+    assert live(runtime_conn, after) != ()  # the one after it is built, with its headings
+    assert q(runtime_conn, "SELECT COUNT(*) FROM sections WHERE document_id = %s AND heading_path = 'Wiring'", (after,))[0][0]
+    # the crashing one is built from its stored text, like any PDF that could not be read, and it shows
+    assert live(runtime_conn, crashing) != ()
+    assert [(d, why) for d, why in summary["fallback"]] == [(crashing, "the PDF reader crashed: KeyError: 'text'")]
+    issue = q(runtime_conn, "SELECT kind, state, detail ->> 'error', detail ->> 'reader said' FROM parse_issues "
+                            "WHERE document_id = %s", (crashing,))
+    assert [r[:3] for r in issue] == [("unreadable", "open", "the PDF reader crashed: KeyError: 'text'")]
+    assert "KeyError" in issue[0][3] and "layout" in issue[0][3]  # where it crashed, for the fix
+
+
+def test_a_live_manual_the_reader_crashes_on_keeps_its_build_and_the_next_one_is_built(runtime_conn, tmp_path, monkeypatch):
+    import crawler.kb
+    from crawler.kb import build, build_and_publish, publish
+    name, brand_id = new_brand(runtime_conn)
+    monkeypatch.setenv("DOCS_DIR", str(tmp_path))
+    crashing, after = _kept_pdf(runtime_conn, tmp_path, brand_id, "crash"), _kept_pdf(runtime_conn, tmp_path, brand_id, "fine")
+    build(runtime_conn, crashing, pages=PAGES)
+    assert publish(runtime_conn, crashing) == (True, None)
+    before = live(runtime_conn, crashing)
+    monkeypatch.setattr(crawler.kb, "SECTIONER_VERSION", "test-next")  # a rebuild is due
+    _reader_that_crashes_on(monkeypatch, "crash")
+    summary = build_and_publish(runtime_conn, brand_id=brand_id)
+    assert live(runtime_conn, crashing) == before and [d for d, _ in summary["kept"]] == [crashing]
+    assert live(runtime_conn, after) != ()
+    assert q(runtime_conn, "SELECT kind, state FROM parse_issues WHERE document_id = %s", (crashing,)) == (("unreadable", "open"),)
+
+
 def test_the_layout_time_limit_grows_with_the_page_count(runtime_conn, tmp_path, monkeypatch):
     import crawler.kb
     from crawler.kb import document_pages

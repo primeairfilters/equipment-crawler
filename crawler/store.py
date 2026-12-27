@@ -5,10 +5,12 @@ import re
 
 # An ENERGY STAR model "has a document" when a document with a doc_type (other than not_equipment) is linked to a model
 # of its manufacturer whose key (5+ characters) is a prefix of its own or equal: a document on RA1424AJ covers RA1424AJ1NA.
-# Used as `AND NOT EXISTS (...)` with the ENERGY STAR model aliased `em`.
+# Used as `AND NOT EXISTS (...)` with the ENERGY STAR model aliased `em`. A prefix of 5+ characters shares the first 5:
+# saying so changes no answer and lets document_models_maker_start (migration 0046) find the documents.
 HAS_NO_DOCUMENT_SQL = (
     "NOT EXISTS (SELECT 1 FROM document_models dm JOIN documents d ON d.id = dm.document_id "
     "WHERE dm.manufacturer_id = em.manufacturer_id AND length(dm.model_key) >= 5 "
+    "AND left(dm.model_key, 5) = left(em.model_key, 5) "
     "AND left(em.model_key, length(dm.model_key)) = dm.model_key "
     "AND d.doc_type IS NOT NULL AND d.doc_type <> 'not_equipment')"
 )
@@ -28,6 +30,7 @@ INSTALLER_TITLE_RE = r"(install|service|technical|technician|repair|maintenance)
 HAS_NO_MANUAL_SQL = (
     "NOT EXISTS (SELECT 1 FROM document_models dm JOIN documents d ON d.id = dm.document_id "
     "WHERE dm.manufacturer_id = em.manufacturer_id AND length(dm.model_key) >= 5 "
+    "AND left(dm.model_key, 5) = left(em.model_key, 5) "
     "AND left(em.model_key, length(dm.model_key)) = dm.model_key "
     "AND d.doc_type IN ('install_manual', 'service_manual') AND d.hidden_at IS NULL "
     f"AND NOT (coalesce(d.title, '') ~* '{OWNER_TITLE_RE}' AND coalesce(d.title, '') !~* '{INSTALLER_TITLE_RE}') "

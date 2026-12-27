@@ -416,8 +416,15 @@ def main(argv):
                                                by_whom=getpass.getuser())
                 print(f"Marked {first} and {second} as different manuals; check will not list them as duplicates.")
             elif args.command == "auto":
-                from crawler import clock
+                from crawler import clock, disk
                 from crawler.auto import CRAWL_WORKERS, run_auto
+                no_room = disk.check(conn)  # first, on every call: the admin page's banner comes from it
+                conn.commit()
+                if no_room:
+                    if not args.nightly:
+                        print(f"The disk is almost full, so nothing was started. The crawler starts again once "
+                              f"{disk.RESUME_GB} GB is free.")
+                    return 0
                 stop_at = None
                 recheck = None
                 if args.nightly:  # the cron calls this every minute: one run a night, inside the Settings tab's times
@@ -451,7 +458,8 @@ def main(argv):
                     embedder = None
                 summary = run_auto(conn, fetcher=Fetcher(conn), link_checker=_link_checker(), ai_client=ai_client,
                                    embedder=embedder, owner_connect=lambda: connect_as("migrate"), commit=conn.commit,
-                                   stop_at=stop_at, recheck=recheck, workers=CRAWL_WORKERS, connect=connect_as)
+                                   stop_at=stop_at, recheck=recheck, workers=CRAWL_WORKERS, connect=connect_as,
+                                   disk_low=disk.low)
                 if summary["state"] == "skipped":
                     print("Another run is still going; this one was skipped.")
                 else:

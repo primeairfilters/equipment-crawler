@@ -13,8 +13,10 @@ D56).
 Nothing here deletes a row. Callers commit.
 """
 import re
+import traceback
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from itertools import combinations
 
 from crawler import clock, library, textextract
 from crawler.brands import UnknownTarget
@@ -77,6 +79,12 @@ def document_pages(conn, document_id, problems=None, original=None):
 NO_ORIGINAL = object()  # read_original: the library does not have the PDF
 
 
+class ReaderCrashed(ExtractError):
+    """The reader's own code raised on this file (a bug, not a PDF it gave up on). Handled like any failed read, so
+    one file never ends the build of every document after it (prod 2026-12-26: a KeyError on one PDF ended a brand's
+    whole build each run, for 72 brands), and always recorded as a parse issue: nothing else would show it."""
+
+
 def read_original(sha, page_count, file_type="pdf"):
     """The PDF's layout from the library, the ExtractError when it could not be read, or NO_ORIGINAL. Needs no database,
     so several can run at once. The time limit grows with the page count (a 69-page capacity chart takes about 140 s).
@@ -93,6 +101,8 @@ def read_original(sha, page_count, file_type="pdf"):
                               per_page=LAYOUT_SECONDS_PER_PAGE)
     except ExtractError as exc:
         return exc
+    except Exception as exc:
+        return ReaderCrashed(f"the PDF reader crashed: {exc.__class__.__name__}: {exc}", traceback.format_exc()[-2000:])
 
 
 def _own_language(section):
@@ -285,7 +295,8 @@ def build_and_publish(conn, *, brand_id=None, after_document=None, workers=1):
                  # once the reader changes (issues.retry) or the problem is reopened
                  "AND NOT EXISTS (SELECT 1 FROM parse_issues i WHERE i.document_id = d.id AND i.kind = 'unreadable' "
                  "AND i.state IN ('open', 'wont_fix') AND i.seen_version = %s AND i.detail ? 'live_build_kept') "
-                 "ORDER BY d.id", ((brand_id,) if brand_id else ()) + (build_version(), textextract.reader_version()))
+                 # never built first: Breeze finds nothing in them, while one due a rebuild still has its old sections
+                 "ORDER BY d.state <> 'tagged', d.id", ((brand_id,) if brand_id else ()) + (build_version(), textextract.reader_version()))
     summary = {"built": 0, "unchanged": 0, "kept": [], "live": 0, "held": 0, "empty": 0, "fallback": []}
     held = _rows(conn, "SELECT d.id FROM documents d WHERE d.state = 'built' AND EXISTS "
                        "(SELECT 1 FROM sections s WHERE s.document_id = d.id AND s.sectioner_version = %s "
@@ -339,6 +350,11 @@ def _build_one(conn, document_id, original, summary):
         issues.record(conn, sha, "unreadable", {"error": str(original), "reader said": original.detail,
                                                 "live_build_kept": True}, document_id=document_id)
         return
+    if isinstance(original, ReaderCrashed):  # built from its stored text below; the crash goes on the fix list
+        from crawler import issues
+        sha = _rows(conn, "SELECT content_sha FROM documents WHERE id = %s", (document_id,))[0][0]
+        issues.record(conn, sha, "unreadable", {"error": str(original), "reader said": original.detail},
+                      document_id=document_id)
     number = build(conn, document_id, problems=summary["fallback"], original=original)
     if number is not None:
         summary["built"] += 1
@@ -478,16 +494,34 @@ def _missing_originals(conn):
 DUPLICATE_OVERLAP = 0.6  # Ruud 2026-10-29: real pairs share 0.64-0.99 of their text, a shared generic title 0.29-0.52
 
 
-def _shared_text(conn, one, two):
-    """The share of the shorter manual's 5-word runs found in the other (live sections): a newer edition rewords a little
-    and keeps most, two products under one generic title ("USE AND INSTALLATION INSTRUCTIONS") share about half."""
-    runs = []
-    for document_id in (one, two):
-        text = " ".join(r[0] for r in _rows(conn, "SELECT body FROM sections WHERE document_id = %s AND is_live",
-                                             (document_id,)))
-        words = re.findall(r"[a-z0-9]+", text.lower())
-        runs.append({" ".join(words[i:i + 5]) for i in range(len(words) - 4)})
-    return len(runs[0] & runs[1]) / max(min(len(runs[0]), len(runs[1])), 1)
+def _text_runs(conn, document_id):
+    """The manual's 5-word runs (live sections)."""
+    text = " ".join(r[0] for r in _rows(conn, "SELECT body FROM sections WHERE document_id = %s AND is_live", (document_id,)))
+    words = re.findall(r"[a-z0-9]+", text.lower())
+    return {" ".join(words[i:i + 5]) for i in range(len(words) - 4)}
+
+
+def _shared_text(one, two):
+    """The share of the shorter manual's 5-word runs found in the other: a newer edition rewords a little and keeps most,
+    two products under one generic title ("USE AND INSTALLATION INSTRUCTIONS") share about half."""
+    return len(one & two) / max(min(len(one), len(two)), 1)
+
+
+def _likely_duplicates(conn):
+    """Pairs of live manuals with the same maker, title and models that share most of their text. Grouped first, and each
+    manual read once: pair by pair, prod compared 1,461,709 pairs and read 6,339 manuals 54,340 times (2026-12-26)."""
+    different = {tuple(r) for r in _rows(conn, "SELECT first_id, second_id FROM not_duplicates")}
+    pairs = []
+    for (ids,) in _rows(
+            conn, "SELECT array_agg(id ORDER BY id) FROM (SELECT d.id, d.manufacturer_id, d.title, (SELECT "
+                  "array_agg(m.model_key ORDER BY m.model_key) FROM document_models m WHERE m.document_id = d.id) AS models "
+                  "FROM documents d WHERE d.state = 'live' AND d.manufacturer_id IS NOT NULL AND d.title IS NOT NULL) x "
+                  "GROUP BY manufacturer_id, title, models HAVING COUNT(*) > 1"):
+        runs = {document_id: _text_runs(conn, document_id) for document_id in ids}
+        pairs += [(one, two) for one, two in combinations(ids, 2)
+                  if (one, two) not in different and _shared_text(runs[one], runs[two]) >= DUPLICATE_OVERLAP]
+    return sorted(pairs)
+
 
 def check(conn):
     """Read only. Problems (document ids) and counts of live documents and sections per manufacturer and trade."""
@@ -501,13 +535,7 @@ def check(conn):
         "live_but_not_current": [r[0] for r in _rows(
             conn, "SELECT DISTINCT s.document_id FROM sections s JOIN documents d ON d.id = s.document_id "
                   "WHERE s.is_live AND (d.state <> 'live' OR s.build IS DISTINCT FROM d.live_build) ORDER BY 1")],
-        "likely_duplicates": [tuple(r) for r in _rows(
-            conn, "SELECT a.id, b.id FROM documents a JOIN documents b ON b.manufacturer_id = a.manufacturer_id "
-                  "AND b.title = a.title AND b.id > a.id WHERE a.state = 'live' AND b.state = 'live' AND NOT EXISTS "
-                  "(SELECT 1 FROM not_duplicates n WHERE n.first_id = a.id AND n.second_id = b.id) AND "
-                  "(SELECT array_agg(model_key ORDER BY model_key) FROM document_models WHERE document_id = a.id) IS NOT DISTINCT "
-                  "FROM (SELECT array_agg(model_key ORDER BY model_key) FROM document_models WHERE document_id = b.id) "
-                  "ORDER BY 1, 2") if _shared_text(conn, *r) >= DUPLICATE_OVERLAP],
+        "likely_duplicates": _likely_duplicates(conn),
         "marked_different": _rows(conn, "SELECT COUNT(*) FROM not_duplicates")[0][0],
         "needs_ocr": _rows(conn, "SELECT COUNT(*) FROM documents WHERE needs_ocr")[0][0],
         "missing_originals": _missing_originals(conn),

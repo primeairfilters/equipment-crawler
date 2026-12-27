@@ -96,3 +96,64 @@ def test_the_crawler_prints_every_threads_stack_when_asked():
         pass
     # faulthandler.register returns nothing; re-registering tells us it is set by unregister's answer
     assert faulthandler.unregister(signal.SIGUSR1) is True
+
+
+# ---------------------------------------------------------------- the section step has its own time (2026-12-26)
+
+def test_a_brand_whose_crawl_uses_its_whole_turn_still_gets_time_for_its_sections(world, monkeypatch):
+    # prod: Legrand, Mammoth, Speck Pumps, York, Nortek, IKEA, Hayward and Turbo Air crawled the full 3 hours in nearly
+    # every run since run 78, so the section step found its time up before its first document: 4,141 waited
+    import crawler.kb
+    from crawler import auto, clock
+    names = more_brands(world, 1)
+    monkeypatch.setattr(auto, "TURN_LIMIT", timedelta(seconds=0))
+    seen = {}
+    monkeypatch.setattr(auto, "_crawl", lambda *a, **k: seen.update(crawl=clock.time_up()) or {})
+    monkeypatch.setattr(auto, "_coverage", lambda *a, **k: seen.update(coverage=clock.time_up()))
+    monkeypatch.setattr(crawler.kb, "build_and_publish",
+                        lambda conn, brand_id=None, **k: seen.setdefault("sections", clock.time_up()) and None or {})
+    run(world)
+    assert names and seen == {"crawl": True, "sections": False, "coverage": True}  # paid searches keep the turn's limit
+
+
+def test_a_brands_sections_and_the_closing_pass_stop_at_their_own_limits(world, monkeypatch):
+    # 42,499 documents wait on prod, built one brand at a time: without a limit one brand (4,429 of them) holds the other
+    # workers, and the closing pass would build all that is left while nothing is crawled
+    import crawler.kb
+    from crawler import auto, clock
+    monkeypatch.setattr(auto, "SECTIONS_LIMIT", timedelta(seconds=0.2))
+    monkeypatch.setattr(auto, "CLOSING_SECTIONS_LIMIT", timedelta(seconds=0.4))
+    monkeypatch.setattr(auto, "_crawl", lambda *a, **k: {})
+    took = {}
+
+    def build(conn, brand_id=None, **kwargs):
+        began = time.monotonic()
+        while not clock.time_up() and time.monotonic() - began < 5:
+            time.sleep(0.01)
+        took["closing" if brand_id is None else "brand"] = time.monotonic() - began
+        return {}
+    monkeypatch.setattr(crawler.kb, "build_and_publish", build)
+    run(world)
+    assert took["brand"] < 1 and took["closing"] < 1
+    assert clock.time_up() is False  # nothing left behind for the steps after
+
+
+def test_workers_waiting_their_turn_to_build_are_not_taken_for_stuck():
+    from crawler import auto
+    assert auto.STUCK_GRACE >= auto.SECTIONS_LIMIT * (auto.CRAWL_WORKERS + 1)
+
+
+def test_documents_with_no_sections_are_built_before_rebuilds(runtime_conn, monkeypatch):
+    # Breeze can find nothing in a document never built; one waiting for a rebuild still has its old sections live
+    import crawler.kb
+    from p3support import new_brand, q
+    from test_p12_build import document
+    _, brand_id = new_brand(runtime_conn)
+    older, _, _ = document(runtime_conn)
+    never, _, _ = document(runtime_conn)
+    q(runtime_conn, "UPDATE documents SET state = 'live' WHERE id = %s RETURNING 1", (older,))
+    order = []
+    monkeypatch.setattr(crawler.kb, "read_original", lambda *a: crawler.kb.NO_ORIGINAL)
+    monkeypatch.setattr(crawler.kb, "_build_one", lambda conn, document_id, original, summary: order.append(document_id))
+    crawler.kb.build_and_publish(runtime_conn)
+    assert [d for d in order if d in (older, never)] == [never, older]

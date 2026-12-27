@@ -123,3 +123,138 @@ def test_status_says_paused_waiting_and_discovering_as_brand_status_does(world):
     assert _crawl_state(world) == "paused"
     nobody = q(world.conn, "INSERT INTO control.brands (name) VALUES ('Brand Nobody Crawled') RETURNING id")[0][0]
     assert q(world.conn, "SELECT crawl_state FROM control.brand_crawl_state WHERE id = %s", (nobody,))[0][0] == "waiting"
+
+
+# ---------------------------------------------------------------- a refusal that cost a request waits (2026-12-26, F4)
+# Prod run 88: Tripp Lite's 750 start addresses redirect to www.eaton.com, not approved: 2 h 18 min of requests a run,
+# nothing fetched. Doosan's 253 pages read before now redirect to bobcat.com: 47 min a run.
+
+def _redirects_away(world, path, to_path="/moved", to_host="other.test"):
+    world.site.route(path, b"", status=302, headers={"Location": world.url(to_host, to_path)}, host="ruud.test")
+
+
+def test_a_start_that_redirects_to_a_site_not_approved_is_asked_once_not_every_turn(world):
+    _redirects_away(world, "/start")
+    start(world, "/start")
+    crawl(world)
+    assert _row(world, "ruud.test", "/start") == (("refused", "scope", True),)
+    world.clock.advance(12 * 3600)
+    crawl(world)
+    assert paths(world) == ["/start"]  # one request in two turns
+    world.clock.advance(30 * 86400)
+    crawl(world)
+    assert paths(world) == ["/start", "/start"]  # the site may have changed: asked again after a while
+
+
+def test_approving_the_site_it_redirects_to_acts_on_the_next_turn(world):
+    _redirects_away(world, "/start")
+    serve(world, "/moved", host="other.test")
+    start(world, "/start")
+    crawl(world)
+    world.approve("other.test")
+    world.clock.advance(3600)
+    crawl(world)
+    assert _row(world, "ruud.test", "/start")[0][0] == "fetched"
+
+
+def test_a_page_read_before_that_now_redirects_away_waits_too_and_an_approval_still_acts(world):
+    serve(world, "/start")
+    start(world, "/start")
+    crawl(world)
+    _redirects_away(world, "/start")
+    serve(world, "/moved", host="other.test")
+    world.clock.advance(31 * 86400)
+    crawl(world)
+    world.clock.advance(12 * 3600)
+    crawl(world)
+    assert paths(world) == ["/start", "/start"]  # read once, refused once
+    assert _row(world, "ruud.test", "/start")[0][0] == "fetched"  # what was read is kept
+    world.approve("other.test")
+    crawl(world)
+    assert paths(world)[-1] == "/moved"
+
+
+def test_a_refusal_that_sent_nothing_is_still_tried_every_turn(world):
+    serve(world, "/start", host="other.test")
+    start(world, "/start", host="other.test")
+    crawl(world)
+    assert q(world.conn, "SELECT next_check_at FROM pages WHERE brand_id = %s", (world.brand_id,)) == ((None,),)
+
+
+# ---------------------------------------------------------------- a site that asks for a long wait (F5)
+
+def test_a_long_retry_after_does_not_hold_the_worker(world):
+    # prod: Blue-White answered 503 asking for an hour or more; a worker slept through 3-hour turns for 4-7 pages
+    world.site.route("/start", b"later", status=503, headers={"Retry-After": "7200"}, host="ruud.test")
+    serve(world, "/b")
+    world.approve("other.test")
+    serve(world, "/c", host="other.test")
+    start(world, "/start")
+    start(world, "/b")
+    start(world, "/c", host="other.test")
+    began = world.clock.now()
+    crawl(world)
+    assert paths(world) == ["/start", "/c"]  # the site is left alone, the brand's other site goes on
+    assert (world.clock.now() - began).total_seconds() < 120
+    assert _row(world, "ruud.test", "/b") == ()  # not marked refused: simply not reached
+    world.clock.advance(3601)
+    crawl(world)
+    assert "/b" in paths(world)
+
+
+def test_pages_held_for_a_resting_site_are_taken_when_its_rest_ends_in_the_same_turn(world):
+    world.site.route("/start", b"later", status=503, headers={"Retry-After": "600"}, host="ruud.test")
+    serve(world, "/b")
+    world.approve("other.test")
+    serve(world, "/c", *[f"/c{n}" for n in range(80)], host="other.test")
+    for n in range(80):
+        serve(world, f"/c{n}", host="other.test")
+    start(world, "/start")
+    start(world, "/b")
+    start(world, "/c", host="other.test")
+    crawl(world)
+    hits = paths(world)
+    assert "/b" in hits and hits.index("/b") > 50  # after the 10 minutes, not before
+    assert (world.site.hits("/b")[0]["t"] - world.site.hits("/start")[0]["t"]).total_seconds() >= 600
+
+
+def test_a_short_retry_after_is_waited_out(world):
+    world.site.route("/start", b"later", status=503, headers={"Retry-After": "120"}, host="ruud.test")
+    serve(world, "/b")
+    start(world, "/start")
+    start(world, "/b")
+    crawl(world)
+    assert paths(world) == ["/start", "/b"]
+    assert (world.site.hits("/b")[0]["t"] - world.site.hits("/start")[0]["t"]).total_seconds() >= 120
+
+
+# ---------------------------------------------------------------- filtered lists the site turns away (F6)
+
+def test_filter_addresses_of_a_list_the_site_answers_403_are_left_after_a_few(world):
+    # prod: www.hayward.com answers 403 to every pool-pumps.html?total_hp=... since 2026-12-20 (7,828 failed, 17,516
+    # queued) and 200 to every plain address: 77% of its 3-hour turns went to them
+    combos = [f"/products/pumps.html?hp={n}" for n in range(30)]
+    serve(world, "/start", *combos, "/products/heaters.html?btu=1", "/products/pump-sp3400")
+    world.site.route("/products/pumps.html", b"no", status=403, host="ruud.test")
+    serve(world, "/products/heaters.html")
+    serve(world, "/products/pump-sp3400")
+    start(world, "/start")
+    crawl(world)
+    asked = paths(world)
+    assert sum(1 for p in asked if p.startswith("/products/pumps.html")) == 5
+    assert "/products/heaters.html?btu=1" in asked and "/products/pump-sp3400" in asked
+    left = q(world.conn, "SELECT COUNT(*) FROM pages WHERE brand_id = %s AND fetch_state = 'queued'", (world.brand_id,))
+    assert left == ((25,),)  # not lost: the next turn tries a few again, so a site that opens up is noticed
+
+
+def test_a_list_where_some_filters_work_is_read_to_the_end(world):
+    combos = [f"/products/pumps.html?hp={n}" for n in range(12)]
+    serve(world, "/start", *combos)
+    for n in range(12):
+        if n % 4:
+            world.site.route(f"/products/pumps.html?hp={n}", b"no", status=403, host="ruud.test")
+        else:
+            serve(world, f"/products/pumps.html?hp={n}")
+    start(world, "/start")
+    crawl(world)
+    assert sum(1 for p in paths(world) if p.startswith("/products/pumps.html")) == 12

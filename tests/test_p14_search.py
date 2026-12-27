@@ -197,6 +197,7 @@ def test_the_search_sql_lives_in_one_file_breeze_can_copy():
 def meaning_plan(conn, documents):
     from crawler.search import DEPTH, SEARCH_SQL, _rows, _vector_literal
     _rows(conn, "SET LOCAL enable_seqscan = off")  # the test library is small enough to scan; ask for the indexes
+    _rows(conn, "SET LOCAL enable_sort = off")  # with the tables vacuumed empty, a sort ties with walking the vector index
     return "\n".join(r[0] for r in _rows(conn, "EXPLAIN " + SEARCH_SQL, {
         "question": "breaker size", "vector": _vector_literal([0.01] * 1536), "codes": [], "documents": documents,
         "manufacturer": None, "language": "en", "depth": DEPTH, "top": 8, "max_distance": 0.8, "equipment": [],
@@ -220,6 +221,7 @@ def test_the_words_way_finds_heading_words_through_the_heading_index(runtime_con
     found = re.findall(r"JOIN kb\.sections s ON (to_tsvector\([^)]*heading_path\)) @@ l\.query", SEARCH_SQL)
     assert len(found) == 1, found
     _rows(runtime_conn, "SET LOCAL enable_seqscan = off")  # the test library is small enough to scan
+    _rows(runtime_conn, "SET LOCAL enable_indexscan = off")  # once vacuumed empty, any small index looks as cheap
     plan = "\n".join(r[0] for r in _rows(runtime_conn, f"EXPLAIN SELECT s.id FROM kb.sections s "
                                                        f"WHERE s.is_live AND {found[0]} @@ 'flame'::tsquery"))
     assert "sections_live_heading_tsv" in plan, plan

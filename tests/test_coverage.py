@@ -345,3 +345,62 @@ def test_a_hidden_manual_does_not_cover_its_family(energystar):
     q(world.conn, "UPDATE documents SET hidden_at = now() WHERE id IN (SELECT document_id FROM document_models "
                   "WHERE model_key = 'RA15AZ24AJ3CA')")
     assert measure(world.conn, world.brand_id)["covered"] == 0
+
+
+# ---------------------------------------------------------------- coverage on a big list (2026-12-26)
+
+def _linked(world, key, doc_type="install_manual"):
+    from p3support import linked_doc
+    return linked_doc(world.conn, world.brand, key, doc_type)
+
+
+@pytest.mark.parametrize("key,covered", [
+    ("RA15A", {"RA15AZ"}),  # 5 characters, shorter than a family: every family that starts with it
+    ("RA15AZ", {"RA15AZ"}),
+    ("RA15AZ24AJ3CA", {"RA15AZ"}),
+    ("RA15AZ24AJ3CA1", set()),  # longer than any listed model
+    ("RA15AX", set()),  # same first 5 characters, not a prefix
+])
+def test_a_family_is_covered_when_a_documents_model_starts_one_of_its_listed_models(energystar, key, covered):
+    from crawler.coverage import families
+    world = energystar
+    pull(world)
+    _linked(world, key)
+    assert {fam for fam, _, has in families(world.conn, world.brand_id) if has} == covered
+
+
+def test_counting_a_big_brands_coverage_takes_no_seconds(world):
+    # prod 2026-12-26: Lennox (56,935 listed models) took 6.7 s, Carrier (126,787) over 10 s, every turn: each document
+    # model was compared with every listed model of every brand. 3,000 x 40,000 pairs is 120 million comparisons.
+    from crawler.coverage import families
+    from crawler.store import brand_manufacturer
+    maker = brand_manufacturer(world.conn, world.brand_id)
+    q(world.conn, "INSERT INTO models (manufacturer_id, model_number, model_key) SELECT %s, k, k FROM (SELECT "
+                  "'K' || lpad(g::text, 6, '0') AS k FROM generate_series(1, 3000) g) x RETURNING 1", (maker,))
+    q(world.conn, "WITH d AS (INSERT INTO documents (content_sha, manufacturer_id, doc_type) VALUES (repeat('e', 64), %s, "
+                  "'install_manual') RETURNING id) INSERT INTO document_models (document_id, model_id, model_key, "
+                  "manufacturer_id) SELECT d.id, m.id, m.model_key, m.manufacturer_id FROM d, models m "
+                  "WHERE m.manufacturer_id = %s RETURNING 1", (maker, maker))
+    q(world.conn, "INSERT INTO public_models (brand_id, source, list_id, brand_name, model_number, model_key, family) "
+                  "SELECT %s, 'energystar_index', g::text, 'x', k, k, left(k, 6) FROM (SELECT g, 'K' || lpad(g::text, 6, '0') "
+                  "|| 'AB' AS k FROM generate_series(1, 40000) g) x RETURNING 1", (world.brand_id,))
+    # these rows have no statistics yet, so the planner may take them for one row and loop; the old rule had only a loop
+    q(world.conn, "SELECT set_config('enable_nestloop', 'off', true), set_config('statement_timeout', '3s', true)")
+    listed = families(world.conn, world.brand_id)
+    assert (len(listed), sum(1 for _, _, has in listed if has)) == (4001, 301)
+
+
+@pytest.mark.parametrize("rule", ["HAS_NO_DOCUMENT_SQL", "HAS_NO_MANUAL_SQL"])
+def test_a_models_documents_are_found_by_its_maker_and_first_five_characters(runtime_conn, rule):
+    # prod 2026-12-26: with no index on the maker, gap-fill built a shared hash of every brand's documents for one
+    # brand (31 MB of the database's 64 MB of shared memory, three times a turn), and 3-18 brands a run failed with
+    # "could not resize shared memory segment"
+    import crawler.store
+    q(runtime_conn, "SELECT set_config(s, 'off', true) FROM unnest(ARRAY['enable_seqscan', 'enable_hashjoin', "
+                    "'enable_mergejoin', 'enable_bitmapscan', 'enable_material']) s")
+    plan = "\n".join(r[0] for r in q(runtime_conn, "EXPLAIN SELECT em.model_key FROM models em WHERE em.manufacturer_id = 1 "
+                                                   "AND " + getattr(crawler.store, rule)))
+    assert "document_models_maker_start" in plan, plan
+    condition = next(line for line in plan.splitlines() if "Index Cond" in line and "manufacturer_id" in line
+                     and '"left"' in line)
+    assert "5" in condition, plan

@@ -8,6 +8,7 @@ pages, the tagging wait, sections, embedding, re-reads) can ask `time_up()` with
 no stop set (a run by hand, the tests) time is never up. Times are naive UTC, like the database's.
 """
 import threading
+from contextlib import contextmanager
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -19,6 +20,9 @@ _stop_at = None
 _now = None
 _recheck = None
 _checked_at = None
+_disk_low = None  # disk.low while a run is going: asked once a minute; once true, time is up for the whole run
+_disk_checked = None
+_disk_stop = False
 RECHECK_EVERY = timedelta(minutes=1)
 _turn = threading.local()  # each worker's own turn limit (2026-11-16): time_up() is also true once it has passed
 
@@ -95,8 +99,20 @@ def set_stop(at, now=None, recheck=None):
     _checked_at = (now or utcnow)() if recheck else None
 
 
+def watch_disk(is_low):
+    """is_low() is asked at most once a minute by time_up(); None stops watching."""
+    global _disk_low, _disk_checked, _disk_stop
+    _disk_low, _disk_checked, _disk_stop = is_low, None, False
+
+
+def disk_stopped():
+    """True when this run is ending because the disk is low."""
+    return _disk_stop
+
+
 def clear():
     set_stop(None)
+    watch_disk(None)
 
 
 def start_turn(limit):
@@ -104,13 +120,30 @@ def start_turn(limit):
     _turn.deadline = (_now or utcnow)() + limit
 
 
+@contextmanager
+def for_at_most(limit):
+    """Work with its own time limit, whatever is left of this worker's turn: time_up() is true `limit` from now (or at the
+    run's stop time). The turn's own limit holds again afterwards."""
+    before = getattr(_turn, "deadline", None)
+    start_turn(limit)
+    try:
+        yield
+    finally:
+        _turn.deadline = before
+
+
 def end_turn():
     _turn.deadline = None
 
 
 def time_up():
-    global _stop_at, _checked_at
+    global _stop_at, _checked_at, _disk_checked, _disk_stop
     now = (_now or utcnow)()
+    if _disk_low is not None and not _disk_stop and (_disk_checked is None or now - _disk_checked >= RECHECK_EVERY):
+        _disk_checked = now
+        _disk_stop = _disk_low()
+    if _disk_stop:
+        return True
     if _recheck is not None and now - _checked_at >= RECHECK_EVERY:
         _checked_at = now
         try:

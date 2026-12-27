@@ -14,7 +14,8 @@ RUN playwright install --with-deps --only-shell chromium && chmod -R a+rX /ms-pl
 RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 
-ENV PYTHONDONTWRITEBYTECODE=1
+# Unbuffered: a run prints as it goes, not when it ends (docker logs, the cron log).
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
 # The caches folder (DOCS_DIR). On prod it is a named volume, which takes this owner when first made (P22).
 RUN mkdir -p /docs && chown crawler:crawler /docs
