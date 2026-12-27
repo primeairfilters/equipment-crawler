@@ -24,8 +24,9 @@ from crawler.documents import record_pdf
 from crawler.feeds import feed_links, feed_prefix
 from crawler.fetch import RECHECK_AFTER, RETRY_FAILED_AFTER
 from crawler.hosts import in_scope, normalize_host
-from crawler.rules import (LEARN_AFTER, Decision, Keyword, decide, is_not_document, is_pdf_link, is_valid_keyword,
+from crawler.rules import (LEARN_AFTER, PDF_LINK_SQL, Decision, Keyword, decide, is_not_document, is_pdf_link, is_valid_keyword,
                            load_keywords, parent_folder)
+from crawler.samefile import file_key, learn
 from crawler.textextract import index_page
 
 PDF_FIRST, PREFERRED, OTHER = 0, 1, 2
@@ -641,6 +642,7 @@ class _BrandTurn(_StartCrawl):
         self.search_hosts = set()
         self.steps, self.child_steps, self.child_depth = 1, 0, 1  # of the page being taken; of its links
         self.resting, self.held = {}, {}  # host -> when its rest ends; host -> the turn's items waiting for that
+        self.codes, self.files = {}, {}  # _known_files: a file's key -> [its row, its address, may take a newer address]
         self.turned_away = {}  # a page's address without its ? part -> 403s in a row on its filtered versions
 
     # ------------------------------------------------------------ the list
@@ -650,8 +652,8 @@ class _BrandTurn(_StartCrawl):
         heapq.heappush(self.heap, (group, rank, preference, self.order, url, steps, depth, parent_id, start_id, relink_id))
 
     def _put_waiting(self, url, steps, depth, parent_id, start_id, fetched, refused=False, preferred=False):
-        if fetched:
-            self._put(RECHECK, 0, 0, url, steps, depth, parent_id, start_id)
+        if fetched:  # a file with a code goes last: a page read before it may give it a newer one (_same_file)
+            self._put(RECHECK, 0 if file_key(url, self.codes) is None else 1, 0, url, steps, depth, parent_id, start_id)
         elif refused:
             self._put(REFUSED, 0, 0, url, steps, depth, parent_id, start_id)
         elif is_pdf_link(url):
@@ -694,16 +696,73 @@ class _BrandTurn(_StartCrawl):
                 " OR (p.fetch_state = 'fetched' AND p.next_check_at <= %s)"
                 " OR (p.fetch_state = 'beyond_depth' AND (COALESCE(p.steps_left, COALESCE(s.depth, 3) - p.depth) >= 0"
                 "  OR (COALESCE(p.steps_left, COALESCE(s.depth, 3) - p.depth) = -1"
-                "      AND split_part(lower(p.url), '?', 1) LIKE '%%.pdf'))))"
+                "      AND " + PDF_LINK_SQL.format("p.url") + "))))"
                 " ORDER BY p.next_check_at NULLS FIRST, p.id",
                 (self.brand_id, now, now)):
             if not (_steps_ok(steps, url) or leads) or not in_scope(url, self.approved) or self._held_back(url, row_id):
+                continue
+            if self._other_address(row_id, url, state):
                 continue
             if state == "beyond_depth":  # back in reach: decided like any link now
                 if not self._judge_back(row_id, url, parent_id):
                     continue
             self._put_waiting(url, steps, depth, parent_id, start_id, bool(fetched), refused=state == "refused",
                               preferred=decided_by == "rule" and decision == "crawl")
+
+    def _known_files(self):
+        """The brand's PDFs on sites that put a changing code in the address (samefile.py): one row stands for each file,
+        the last one checked. Its other addresses take its next check, so a file is checked once a month, not once per
+        address."""
+        now, best, others = self.fetcher.now(), {}, []
+        rows = _rows(self.conn, "SELECT id, url, content_sha, next_check_at FROM pages WHERE brand_id = %s AND is_pdf "
+                                "AND fetch_state = 'fetched' AND content_sha IS NOT NULL AND host_id IN (SELECT host_id "
+                                "FROM pages WHERE brand_id = %s AND is_pdf AND fetch_state = 'fetched' AND url LIKE '%%?%%') "
+                                "ORDER BY next_check_at DESC NULLS LAST, id DESC", (self.brand_id, self.brand_id))
+        self.codes = learn((url, sha) for _, url, sha, _ in rows)
+        for row_id, url, _, next_check in rows if self.codes else ():
+            key = file_key(url, self.codes)
+            if key is None:
+                continue
+            if key not in best:
+                best[key] = next_check
+                self.files[key] = [row_id, url, next_check is not None and next_check <= now]
+            elif next_check is not None and next_check <= now < (best[key] or now):
+                others.append((row_id, best[key]))
+        if others:
+            _rows(self.conn, "UPDATE pages p SET next_check_at = o.next_check FROM unnest(%s::bigint[], %s::timestamp[]) "
+                             "AS o (id, next_check) WHERE p.id = o.id", ([o[0] for o in others], [o[1] for o in others]))
+
+    def _other_address(self, row_id, url, state):
+        """True for a stored address of a file that another row stands for: it is not fetched."""
+        key = file_key(url, self.codes)
+        if key is None:
+            return False
+        if key not in self.files:
+            if is_pdf_link(url):
+                self.files[key] = [row_id, url, True]
+            return False
+        if self.files[key][0] == row_id:
+            return False
+        if state in ("queued", "over_limit"):
+            self._set(row_id, False, Decision("skip", f"the same file as page {self.files[key][0]}", "rule"), "skipped_rule")
+        return True
+
+    def _same_file(self, from_id, url, text):
+        """True when a link is a file already known or waiting under another code: it is linked, not fetched. A file due for
+        its check takes the new address first, as an old code may have run out."""
+        known = self.files.get(file_key(url, self.codes))
+        if known is None or known[1] == url:
+            return False
+        row_id, old, may_change = known
+        if may_change and _seen_key(old) not in self.seen and _rows(
+                self.conn, "UPDATE pages SET url = %s, url_sha = %s WHERE id = %s AND NOT EXISTS (SELECT 1 FROM pages o "
+                           "WHERE o.brand_id = %s AND o.url_sha = %s) RETURNING 1",
+                (url, _sha(url), row_id, self.brand_id, _sha(url))):
+            self.seen.add(_seen_key(old))  # the old address may be on the turn's list
+            known[1:] = [url, False]
+            return False
+        self._link(from_id, row_id, text)
+        return True
 
     def _judge_back(self, row_id, url, parent_id):
         """A row left beyond the depth that is in reach again: the rules decide it, as the walk would have."""
@@ -788,6 +847,7 @@ class _BrandTurn(_StartCrawl):
         self._release_held()
         self._release_refused()
         self._already_read()
+        self._known_files()
         self._ask_waiting()
         self._load()
         fetched = 0
@@ -919,8 +979,13 @@ class _BrandTurn(_StartCrawl):
                     self._link(from_id, row[0], text)
                     self._raise(row, steps)
                     continue
+            if self._same_file(from_id, url, text):
+                continue
             row = self._row(url, depth, from_id)
             row_id, state, stored_decision, decided_by, fetched, url, _, next_check = row
+            key = file_key(url, self.codes)
+            if key is not None and is_pdf_link(url):
+                self.files.setdefault(key, [row_id, url, False])
             self._link(from_id, row_id, text)
             rose = self._raise(row, steps)
             if _seen_key(url) in self.seen:

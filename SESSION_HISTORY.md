@@ -84,6 +84,32 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-12-27 (later still) — The same file under a new code is not downloaded again; Blue-White's links (built, **not deployed**)
+
+- **Found on prod:** 191,534 fetched PDF addresses for 139,916 files (`pages.content_sha`). Three causes:
+  1. *Same address, a changing code after the `?`*, about 24,000: literature.nordyne.com 21,174 addresses for 3,091 files
+     (Mammoth and Nortek; a new `lgt` per page view, 9,311 of them in the last 14 days), Armstrong `display` 5,975,
+     Airtemp `lgt` 903, American Standard `refresh` 484. Mammoth and Nortek were 1,300 of run 88's 5,430 pages.
+  2. *Same file at different paths:* IKEA 5,901 for 1,828, Scotsman, Hayward, Baltimore Aircoil, Perlick and others.
+  3. *Two brands on one site:* Mammoth/Nortek and Hussmann, about 5,300.
+- **Built for cause 1 (`crawler/samefile.py`, `_known_files`/`_same_file`/`_other_address` in `crawl.py`):** each turn learns,
+  per site, the parts of an address that never change the file: 5 or more files seen under several values, 99% or more
+  with one fingerprint. On prod's data `lgt`, `display`, `refresh`, `sfvrsn` score 100%; `docuid` 15%, `documentId` 89%,
+  Rinnai's `path` 98.2% are not taken. One row stands for each file and is checked once a month; when due it takes the newest
+  address. The code is not simply dropped: Nordyne and American Standard give no PDF without it (tested).
+- **Speed:** the lookup takes 0.3 s (Ruud) to 3.3 s (Legrand) a turn on prod, the learning 0.13 s for 12,000 addresses.
+- **Blue-White (`rules.PDF_LINK_SQL`, `is_pdf_link`, RULES_VERSION 2):** `?wpdmdl=NNNN` links count as PDFs: no AI question,
+  taken before web pages, one step past the limit. All 576 fetched on prod were PDFs. This alone does not get its manuals:
+  its site answers the server 503 with a wait of up to an hour, often after one request (0 documents so far, 58 files
+  waiting). The same links answered 200 from the Mac under the same name, so the limit looks tied to the server's
+  address (a guess). Since F5 the site rests and the turn ends, so it gets about one request a run: slower for this brand.
+- **AI cost:** none added; the link question is saved for `wpdmdl` links.
+- **Tests:** `test_same_file_new_code.py` (5, failed first), `test_download_manager_links.py` (5 of 11 failed first, 6 guard).
+  Full suite: 1,441 passed.
+- **Still open:** cause 2 (idea: stop after the headers when the site's ETag matches a stored file; ETags agree for IKEA
+  1,156 of 1,156 groups, Scotsman 1,280 of 1,312, but Perlick 0; not checked: that one ETag never covers two files);
+  cause 3 (reuse the other brand's copy); how to get Blue-White's 58 files (upload by hand is possible).
+
 ## 2026-12-27 (later) — Late pages past the depth limit that lead to manuals are read again (built, **not deployed**)
 
 - **Found on prod:** 1,729 fetched web pages on 26 brands were more than 3 days late (Rheem 595, Bullfrog 368, Lennox 168,

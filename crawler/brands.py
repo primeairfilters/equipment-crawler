@@ -3,7 +3,7 @@ import hashlib
 from urllib.parse import urlsplit
 
 from crawler.hosts import RefusedHost, is_refused_host, normalize_host
-from crawler.rules import is_valid_keyword
+from crawler.rules import PDF_LINK_SQL, is_valid_keyword
 from crawler.store import HAS_NO_DOCUMENT_SQL, alias_key
 
 MAX_DEPTH = 10
@@ -235,7 +235,7 @@ def status(conn):
         brand_id = find_brand(conn, row["brand"])
         row["pdf_links_beyond_depth"] = int(_rows(
             conn, "SELECT COUNT(*) FROM pages WHERE brand_id = %s AND fetch_state = 'beyond_depth' "
-                  "AND split_part(lower(url), '?', 1) LIKE '%%.pdf'", (brand_id,))[0][0])
+                  "AND " + PDF_LINK_SQL.format("url"), (brand_id,))[0][0])
         row["waiting_for_ai"] = int(_rows(
             conn, "SELECT COUNT(*) FROM pages WHERE brand_id = %s AND fetch_state = 'ask_ai'", (brand_id,))[0][0])
         row["keyword_skips"] = {reason: int(n) for reason, n in _rows(
