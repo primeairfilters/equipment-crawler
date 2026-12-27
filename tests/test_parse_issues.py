@@ -398,3 +398,22 @@ def test_a_reader_issue_with_nothing_to_read_again_is_not_counted_as_retried(run
     record(runtime_conn, "f" * 64, "unreadable", {"error": "x"})  # no document, no upload
     new_reader(monkeypatch)
     assert retry(runtime_conn)["retried"] == 0
+
+
+def test_the_scan_of_stored_text_stops_when_time_is_up(runtime_conn):
+    # prod run 89 (2026-12-27): switched off at 00:57, it went on through all 143,000 documents' text for 20 minutes
+    from datetime import timedelta
+    from crawler import clock
+    from crawler.issues import scan
+    from test_p12_build import document
+    doc, _, _ = document(runtime_conn)
+    q(runtime_conn, "UPDATE documents SET page_count = 1, text_pages = 1 WHERE id = %s RETURNING 1", (doc,))
+    checked = "SELECT COUNT(*) FROM issue_checks WHERE document_id = %s AND check_name = 'garbled_text'"
+    clock.start_turn(timedelta(seconds=-1))
+    try:
+        scan(runtime_conn)
+        assert q(runtime_conn, checked, (doc,))[0][0] == 0
+    finally:
+        clock.end_turn()
+    scan(runtime_conn)  # still due: the next run takes it
+    assert q(runtime_conn, checked, (doc,))[0][0] == 1

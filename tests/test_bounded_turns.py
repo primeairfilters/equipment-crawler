@@ -8,6 +8,7 @@ import time
 from datetime import timedelta
 
 from p11support import world  # noqa: F401  (a fixture)
+from p3support import q
 from test_crawl_workers import more_brands, run
 
 
@@ -138,15 +139,66 @@ def test_a_brands_sections_and_the_closing_pass_stop_at_their_own_limits(world, 
     assert clock.time_up() is False  # nothing left behind for the steps after
 
 
-def test_workers_waiting_their_turn_to_build_are_not_taken_for_stuck():
+def test_no_worker_waits_while_another_brands_sections_are_built(world, monkeypatch):
+    # prod run 89 (2026-12-27): four of five workers stood still for 17 minutes, each waiting to build, nothing crawled
+    import crawler.kb
     from crawler import auto
-    assert auto.STUCK_GRACE >= auto.SECTIONS_LIMIT * (auto.CRAWL_WORKERS + 1)
+    names = more_brands(world, 9)
+    ids = dict(q(world.conn, "SELECT name, id FROM brands WHERE name = ANY (%s)", (names,)))
+    crawled, built, inside = [], [], []
+    lock = threading.Lock()
+
+    def crawl(conn, fetcher, name, *args, **kwargs):
+        crawled.append(name)
+        return {}
+
+    def build(conn, brand_id=None, **kwargs):
+        with lock:
+            inside.append(brand_id)
+            assert len(inside) == 1, "two brands built at once: brands share manuals"
+            first = not built
+        until = time.monotonic() + 10
+        while first and len([n for n in crawled if n in names]) < len(names) and time.monotonic() < until:
+            time.sleep(0.02)
+        built.append((brand_id, len([n for n in crawled if n in names])))
+        with lock:
+            inside.remove(brand_id)
+        return {}
+    monkeypatch.setattr(auto, "_crawl", crawl)
+    monkeypatch.setattr(crawler.kb, "build_and_publish", build)
+    summary = run(world)
+    assert built[0][1] == len(names), "brands waited for the first one's sections"
+    assert built[-1][0] is None  # the closing pass takes every brand's that is left
+    assert not [line for line in summary["needs_you"] if "stuck" in line or "failed" in line], summary["needs_you"]
+    assert ids
+
+
+def test_the_worker_that_builds_takes_the_brands_left_by_the_others(world, monkeypatch):
+    import crawler.kb
+    from crawler import auto
+    names = more_brands(world, 9)
+    ids = [r[0] for r in q(world.conn, "SELECT id FROM brands WHERE name = ANY (%s)", (names,))]
+    built = []
+
+    def crawl(conn, fetcher, name, *args, **kwargs):
+        time.sleep(0.05 if names.index(name) < 5 else 0.3) if name in names else None
+        return {}
+
+    def build(conn, brand_id=None, **kwargs):
+        built.append(brand_id)
+        time.sleep(0.1)
+        return {}
+    monkeypatch.setattr(auto, "_crawl", crawl)
+    monkeypatch.setattr(crawler.kb, "build_and_publish", build)
+    run(world)
+    before_closing = [b for b in built if b in ids]
+    assert len(before_closing) >= 5 and len(before_closing) == len(set(before_closing)), built
 
 
 def test_documents_with_no_sections_are_built_before_rebuilds(runtime_conn, monkeypatch):
     # Breeze can find nothing in a document never built; one waiting for a rebuild still has its old sections live
     import crawler.kb
-    from p3support import new_brand, q
+    from p3support import new_brand
     from test_p12_build import document
     _, brand_id = new_brand(runtime_conn)
     older, _, _ = document(runtime_conn)

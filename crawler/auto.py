@@ -40,9 +40,9 @@ CRAWL_WORKERS = 5  # brands crawled at once (user 2026-11-06); each site still g
 # Every turn has an end (user 2026-11-16, prod run 36 sat 6.5 hours on Grundfos): a brand's loops stop at TURN_LIMIT
 # (the rest is picked up next run), and a worker still not back STUCK_GRACE after that is left behind.
 TURN_LIMIT = timedelta(hours=3)
-STUCK_GRACE = timedelta(minutes=90)  # past the turn: the other workers' sections waited for, and its own (SECTIONS_LIMIT)
+STUCK_GRACE = timedelta(minutes=30)  # past the turn; its sections (SECTIONS_LIMIT) are inside it
 # A turn's sections have their own time: on the turn's, a brand whose crawl took all of it built none (prod 2026-12-26:
-# 8 brands, 4,141 documents), and one with thousands waiting would hold the other workers, who build one at a time. The
+# 8 brands, 4,141 documents), and one with thousands waiting would keep the other brands' sections waiting. The
 # closing pass takes what is left, for a while: nothing is crawled meanwhile. The rest waits for the next run.
 SECTIONS_LIMIT = timedelta(minutes=15)
 CLOSING_SECTIONS_LIMIT = timedelta(hours=1)
@@ -193,6 +193,7 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
     together = threading.Lock()  # the queue and the counts every worker adds to
     one_ai = threading.Lock()  # tagging sent and answers taken in by one worker at a time: none taken in twice
     one_build = threading.Lock()  # sections for one brand at a time: brands share manuals
+    to_build = []  # brands whose sections wait for the worker that is building; no worker waits for them
 
     def take():
         with together:
@@ -201,7 +202,33 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
                 queue.clear()
             return queue.pop(0) if queue else None
 
-    def turn(conn, fetcher, commit, brand_id, name, budget, discovered):
+    def build_sections(conn, commit, step, name, mine, showing):
+        """This turn's brands (mine), then the ones other workers left meanwhile, while brands are still to be crawled.
+        Another worker building already: it gets mine, and this one goes on crawling (prod run 89, 2026-12-27: four of
+        five workers stood still, waiting to build). What is left at the end is the closing pass's."""
+        from crawler.kb import build_and_publish
+        with together:
+            to_build[:] = mine + [b for b in to_build if b not in mine]
+        if not one_build.acquire(blocking=False):
+            return
+        try:
+            while True:
+                with together:
+                    brand_id = next((b for b in to_build if b in mine or queue), None)
+                    if brand_id is None:
+                        return
+                    to_build.remove(brand_id)
+                building = names.get(brand_id, name)
+                if brand_id not in mine:
+                    showing(building)  # the card, and the stuck check's clock: each brand has its own SECTIONS_LIMIT
+                with window.for_at_most(SECTIONS_LIMIT):
+                    done = step(f"sections for {building}",
+                                lambda: build_and_publish(conn, brand_id=brand_id, after_document=commit), "sections")
+                summary["sections_built"] += (done or {}).get("built", 0)
+        finally:
+            one_build.release()
+
+    def turn(conn, fetcher, commit, showing, brand_id, name, budget, discovered):
         seconds = {}
         step = stepper(conn, commit, seconds)
         _rows(conn, "UPDATE brands SET last_turn_run = %s WHERE id = %s", (run_id, brand_id))
@@ -240,23 +267,14 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
             answered.update(came_back)
         finally:
             one_ai.release()
-        from crawler.kb import build_and_publish
-        with _timed(seconds, "waiting to build"):
-            one_build.acquire()
-        try:
-            with window.for_at_most(SECTIONS_LIMIT):
-                for built_for in [brand_id] + [b for b in came_back if b != brand_id]:
-                    mine = step(f"sections for {names.get(built_for, name)}",
-                                lambda: build_and_publish(conn, brand_id=built_for, after_document=commit), "sections")
-                    summary["sections_built"] += (mine or {}).get("built", 0)
-        finally:
-            one_build.release()
         step(f"host trials for {name}", lambda: _trials(conn, brand_id, name, summary), "host trials")
         row["coverage"] = step(f"coverage for {name}", lambda: _coverage(
             conn, fetcher if public_lists else None, None if over else ai_client, brand_id, name, first_document,
             run_id, current(), commit), "coverage")
         row["waiting_for_ai"] = _rows(conn, "SELECT COUNT(*) FROM pages WHERE brand_id = %s AND ai_batch_id IS NOT NULL",
                                       (brand_id,))[0][0]
+        # last: it may take in other brands' sections, and this brand's searches above keep to the turn's own limit
+        build_sections(conn, commit, step, name, [brand_id] + [b for b in came_back if b != brand_id], showing)
         # The admin page's "Download for Claude" hands over the stored fix list, so it follows the problems found
         # during the day, not just the night's scan (user 2026-11-07).
         step("parse issue list", lambda: _report_if_stale(conn, commit))
@@ -270,7 +288,7 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
             showing(brand[1])
             window.start_turn(TURN_LIMIT)
             try:
-                turn(conn, fetcher, commit, *brand)
+                turn(conn, fetcher, commit, showing, *brand)
             finally:
                 window.end_turn()
         showing(None)

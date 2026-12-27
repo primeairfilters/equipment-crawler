@@ -116,6 +116,7 @@ def garbled_pages(texts):
 
 def scan(conn):
     """The stored-state checks. Returns {kind: problems found this scan}."""
+    from crawler.clock import time_up
     found = {"mostly_scanned": 0, "garbled_text": 0, "no_sections": 0}
     _link(conn)
     reader = version("reader")
@@ -128,6 +129,8 @@ def scan(conn):
             conn, "SELECT d.id, d.content_sha FROM documents d WHERE d.page_count > 0 AND d.state <> 'retired' AND NOT "
                   "EXISTS (SELECT 1 FROM issue_checks c WHERE c.document_id = d.id AND c.check_name = 'garbled_text' "
                   "AND c.version = %s) ORDER BY d.id", (reader,)):
+        if time_up():  # the rest are still due: every document is, after a reader change
+            break
         texts = [r[0] or "" for r in _rows(
             conn, "SELECT t.body FROM page_text t WHERE t.page_id = (SELECT MIN(page_id) FROM document_urls "
                   "WHERE document_id = %s) ORDER BY t.page_number", (document_id,))]

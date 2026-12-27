@@ -18,7 +18,7 @@ def test_a_run_keeps_the_seconds_of_every_step_for_the_run_and_for_each_brand(wo
     assert {"uploads", "sections", "word rarity", "embedding", "parse issues", "check"} <= set(summary["seconds"])
     mine = summary["brands"][world.brand]["seconds"]
     assert {"judging hosts", "crawling", "tagging", "sections", "host trials", "coverage", "waiting to tag",
-            "waiting to build"} <= set(mine)
+            "sections"} <= set(mine)
     assert {"crawl: waiting for sites", "crawl: requests", "crawl: reading"} <= set(mine)
     assert not [k for k in list(mine) + list(summary["seconds"]) if world.brand in k]  # one name per step, to add up
     assert summary["seconds_all_brands"]["crawling"] >= mine["crawling"]
