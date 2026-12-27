@@ -557,11 +557,13 @@ class Fetcher:
             return self._save_page(brand_id, origin_host_id, start_url_id, url, depth, existing, cols, bump_fail,
                                    parent_id)
 
-        def failed(reason, status=None, host_failure=False):
+        def failed(reason, status=None, host_failure=False, useless=False):
+            """useless: a zip, drawing or picture, never read before. It will be one tomorrow too, so it waits the longest
+            time at once (prod 2026-12-27: 7,177 of them, 3 ever read, asked again after 1, 2, 4... days)."""
             if api:
                 raise _NoApi(reason)
             in_a_row = existing["fail_count"] if existing else 0  # a page that keeps failing is asked less often
-            wait = min(RETRY_FAILED_AFTER * 2 ** min(in_a_row, 10), RETRY_FAILED_MAX)
+            wait = RETRY_FAILED_MAX if useless else min(RETRY_FAILED_AFTER * 2 ** min(in_a_row, 10), RETRY_FAILED_MAX)
             cols = {"next_check_at": self.now() + wait, "fetch_state": "failed", "fail_reason": reason[:40]}
             if status is not None:
                 cols["http_status"] = status
@@ -658,7 +660,8 @@ class Fetcher:
             if raw.too_big:
                 return failed("too_big", raw.status)
             if raw.body is None:
-                return failed("bad_content_type", raw.status)
+                return failed("bad_content_type", raw.status,
+                              useless=kind == "page" and not (existing and existing["content_sha"]))
             if api:
                 html = zendesk.article_html(raw.body)
                 if html is None:

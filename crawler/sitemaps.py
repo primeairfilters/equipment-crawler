@@ -12,7 +12,7 @@ from defusedxml import ElementTree
 
 from crawler.brands import UnknownTarget, find_brand
 from crawler.hosts import in_scope, normalize_host
-from crawler.language import foreign_section
+from crawler.language import foreign_section, foreign_sitemap
 
 MAX_SITEMAP_URLS = 5000
 _SITEMAP_LINE = re.compile(r"^\s*sitemap\s*:\s*(\S+)", re.I | re.M)
@@ -95,7 +95,7 @@ def read_sitemaps(conn, fetcher, brand_name, *, max_urls=MAX_SITEMAP_URLS):
                 added += 1 if cur.rowcount == 1 else 0
 
     def read(url):
-        if not in_scope(url, approved) or not fetcher.is_due(brand_id, url):
+        if foreign_sitemap(url) or not in_scope(url, approved) or not fetcher.is_due(brand_id, url):
             return None, []
         result = fetcher.fetch(url, brand_id, xml=True)
         if result.outcome not in ("fetched", "not_modified") or not result.body:

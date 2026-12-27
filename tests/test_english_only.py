@@ -32,7 +32,7 @@ def test_the_language_of_a_text():
 
 @pytest.mark.parametrize("url", [
     "https://www.robertshaw.com/de/parts/10-600-series/", "https://a.test/es/aplicaciones/x", "https://a.test/fr-ca/produits",
-    "https://a.test/ch/de/produkte", "https://a.test/pt_br/x", "https://es.a.test/productos"])
+    "https://a.test/ch/de/produkte", "https://a.test/cs-cz/produkty", "https://a.test/pt_br/x", "https://es.a.test/productos"])
 def test_a_web_page_in_another_language_s_section_is_skipped(url):
     from crawler.rules import decide
     decision = decide(url, "Products", keywords=[])
@@ -43,7 +43,11 @@ def test_a_web_page_in_another_language_s_section_is_skipped(url):
     "https://a.test/es/docs/manual.pdf", "https://a.test/es/?wpdmdl=12", "https://a.test/es/download/123",
     "https://a.test/en/products/x", "https://a.test/en-us/products/x", "https://a.test/ch/en/products", "https://a.test/au/en/x",
     "https://a.test/products/de/x", "https://a.test/no-frost/x", "https://a.test/id/12", "https://a.test/uk/products",
-    "https://a.test/de", "https://desk.a.test/products"])
+    "https://a.test/de", "https://desk.a.test/products",
+    # prod 2026-12-27: Siemens's support site is under /cs/ (not Czech), and a country's folder before the English one
+    "https://support.industry.siemens.com/cs/products/6es7", "https://www.mieleusa.com/cs/about-miele/sustainability-92",
+    "https://ph.parker.com/it/en/series/refrigerant-controllers", "https://www.eaton.com/ro/en-gb/catalog/backup-power",
+    "https://pro.fluidra.com/bg_en/catalog/category/view", "https://www.lennox.com/dA/cc158ce8e9999425a881/Elite"])
 def test_other_addresses_are_not_judged_by_language(url):
     from crawler.rules import decide
     assert "not English" not in (decide(url, "Products", keywords=[]).reason or "")

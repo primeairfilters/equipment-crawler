@@ -7,7 +7,7 @@ and a tie is "unsure", which goes to the AI.
 """
 import re
 from dataclasses import dataclass
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from crawler.language import foreign_section
 
@@ -15,7 +15,7 @@ KEYWORD = re.compile(r"^[a-z0-9][a-z0-9_-]*\*?$")
 LEARN_AFTER = 5  # matching AI answers for one host's folder before a rule decides it for free
 # Bump with any change to decide() or its word lists: the next run decides every stored rule decision again once
 # (CRAWLER_WORK_LIST.md D2; the old walk did that on every pass, the work list only when this moves).
-RULES_VERSION = 3  # 2: WordPress Download Manager links are PDFs; 3: web pages in another language's section
+RULES_VERSION = 4  # 2: ?wpdmdl= links are PDFs; 3: other languages' sections; 4: drawings and archives named inside
 
 _DOWNLOAD_MANAGER = re.compile(r"(?:^|&)wpdmdl=\d+(?:&|$)")
 # is_pdf_link for a column holding an address; %% because it goes into queries that take arguments
@@ -33,8 +33,10 @@ _NOT_DOCUMENTS = {"jpg", "jpeg", "png", "gif", "webp", "svg", "bmp", "tif", "tif
                   # drawings, 3D/BIM models and archives the crawler can never read (prod 2026-11-21: 1,356 .zip, 487
                   # .dwg, 341 .rtf, 198 .rfa and more were downloaded, then refused as bad_content_type). Not .xlsx or
                   # .docx: filereaders.py can read those.
-                  "zip", "gz", "tgz", "rar", "7z", "dwg", "dxf", "dwf", "rfa", "rvt", "sat", "ifc", "step", "stp", "igs",
-                  "iges", "skp", "edz", "rtf"}
+                  "rtf"}
+_DRAWINGS = {"zip", "gz", "tgz", "rar", "7z", "dwg", "dxf", "dwf", "rfa", "rvt", "sat", "ifc", "step", "stp", "igs",
+             "iges", "skp", "edz"}
+_NOT_DOCUMENTS |= _DRAWINGS
 _GOOD_FOLDERS = {"product", "products", "literature", "documents", "document", "downloads", "download", "manuals",
                  "specs", "specifications", "resources", "support", "technical", "docs"}
 
@@ -98,7 +100,23 @@ def parent_folder(url):
 
 def is_not_document(url):
     """The file ending of a picture, video, installer, drawing, model or archive: never worth a request."""
-    return _extension(url) in _NOT_DOCUMENTS
+    return _extension(url) in _NOT_DOCUMENTS or _named_inside(url) is not None
+
+
+def _named_inside(url):
+    """The ending of a drawing or archive the address names in its query (?documentName=X.dxf) or before a number
+    (/GetFile/X.zip/964). Yaskawa, prod 2026-12-27: 2,027 of them asked for, none readable. Not pictures: a page that
+    shows one names it too (CaptiveAire's SubmittalDrawing.asp?img=X.png)."""
+    try:
+        parts = urlsplit(url)
+        names = [v for _, v in parse_qsl(parts.query)]
+    except ValueError:
+        return None
+    folders = parts.path.rsplit("/", 2)
+    if len(folders) == 3 and folders[2].isdigit():
+        names.append(unquote(folders[1]))
+    kinds = [n.rsplit(".", 1)[-1].lower() for n in names if "." in n]
+    return None if "pdf" in kinds else next((k for k in kinds if k in _DRAWINGS), None)
 
 
 def is_pdf_link(url):
@@ -142,8 +160,8 @@ def decide(url, text, *, keywords, page_is_article=False):
     text = " ".join((text or "").split())
     if is_pdf_link(url):
         return Decision("crawl", "a PDF", "rule")
-    kind = _extension(url)
-    if kind in _NOT_DOCUMENTS:  # fetched, it is refused as bad_content_type and retried for weeks (Ruud batch 6)
+    if is_not_document(url):
+        kind = _named_inside(url) or _extension(url)  # fetched, it is refused as bad_content_type and retried for weeks (Ruud batch 6)
         return Decision("skip", f"not a document (.{kind})", "rule", "skipped_rule")
     plain = [k for k in keywords if k.host is None]
     for k in plain:

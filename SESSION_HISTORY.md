@@ -84,6 +84,28 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-12-27 (night) — requests that can only fail, and a mistake in the English rule (built, **not deployed**)
+
+- **The note "pages refused without a request are slow" was wrong.** Omron refused the same 8,330 addresses in turns of 79 s
+  (runs 86, 87): under 10 ms each. Its 18 minutes in run 88 were 89 real requests; Yaskawa's 53 minutes were 283, 278 failed.
+- **Fixed (`tests/test_wasted_requests.py`):**
+  1. Drawings and archives named inside an address (?documentName=X.dxf, /GetFile/X.zip/964) are never asked for: 2,027
+     failed ones at Yaskawa. Not pictures: CaptiveAire's web pages name one in their query.
+  2. A type the crawler cannot use, never read before, waits 30 days at once (was 1, 2, 4... days): 7,177 addresses, 3 ever read.
+  3. Sitemaps named for another language are not asked for: about 1,010 of IKEA's 1,669.
+- **Mistake found in the English rule (4b8e5f3, never deployed):** /cs/ was read as Czech, but it is the English support
+  section at Siemens (109 pages) and Miele; /it/en/, /ro/en-gb/ and /bg_en/ were skipped too. Fixed, with tests.
+- **What the English rule can lose:** of 10,528 fetched rows of English PDFs linked from the skipped sections (20,015 fetched
+  pages), 7,740 are also linked from other pages. The other 2,757 documents: 2,626 Secop (all 490 files per language have
+  an English copy) and 131 on 14 brands (Swegon 58, Armstrong 25, Broan 14). Those stay in the library; new ones like them
+  would be missed.
+- RULES_VERSION 4. No AI cost. Full suite: 1,498 passed, 1 failed: `test_the_words_way_finds_heading_words_through_the_heading_index`,
+  a planner's choice on a nearly empty table (its file passed 3 times of 3 after). Still open: make that test firm.
+- **Run 91** ended 05:20:56 UTC, stopped by the user. Mammoth: 135 PDFs, none already in the library (run 88: 314 of 596).
+  Nortek, Armstrong and American Standard had no turn. After the stop at 04:59:37 it took 21 minutes to end: not looked into.
+- Still open: too_big, 1,025 addresses, among them IKEA's English sitemaps over 5 MB (never read, so its pages listed there
+  are not found).
+
 ## 2026-12-27 (evening) — English only, for everything the crawler gets (built, **not deployed**)
 
 - **Decided by the user:** "At this point just keep them, but I only want English for what ever the crawler gets across

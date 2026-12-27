@@ -62,8 +62,9 @@ def page_language(text):
 
 
 # A site's section for another language: the first folder (/de/, /fr-ca/), the second after a country's (/ch/de/), or the
-# site's first name (es.brand.com). Not codes that mean something else in English addresses (id, ar, uk, no).
-_SECTIONS = frozenset("fr es de it pt nl sv da fi pl cs tr ru zh ja ko nb hu ro el bg hr sk sl lt lv et th vi he".split())
+# site's first name (es.brand.com). Not codes that mean something else in English addresses (id, ar, uk, no; cs alone is
+# Siemens's and Miele's support section, so Czech needs its country: /cs-cz/).
+_SECTIONS = frozenset("fr es de it pt nl sv da fi pl tr ru zh ja ko nb hu ro el bg hr sk sl lt lv et th vi he".split())
 _SITES = frozenset("fr es de pt nl pl cs tr ru zh ja ko hu".split())
 _LOCALE = re.compile(r"([a-z]{2})[-_][a-z]{2,4}")
 # an address that may be a file: 189 of 239 documents under /es/ on prod are English, so only its text can tell
@@ -79,16 +80,38 @@ def foreign_section(url):
         return None
     if _MAYBE_FILE.search(f"{parts.path}?{parts.query}"):
         return None
-    folders = [f for f in parts.path.lower().split("/")[:-1] if f]
+    folders = [f for f in parts.path.split("/")[:-1] if f]
+    if any(re.fullmatch(r"en|en[-_][a-z]{2,4}|[a-z]{2}[-_]en", f, re.I) for f in folders[:2]):
+        return None  # an English section, also after a country's folder (/it/en/, /ro/en-gb/, /bg_en/)
     for folder in folders[:2]:
+        if folder != folder.lower() and len(folder) == 2 and folder != folder.upper():
+            break  # part of a code (/dA/cc158ce8...)
+        folder = folder.lower()
         locale = _LOCALE.fullmatch(folder)
         code = locale.group(1) if locale else folder
-        if code in _SECTIONS:
+        if code in _SECTIONS or (locale and code == "cs"):
             return code
-        if len(folder) != 2 or folder == "en":  # only a country's folder may come before the language's
+        if len(folder) != 2:  # only a country's folder may come before the language's
             break
     site = host.split(".")[0]
     return site if host.count(".") >= 2 and site in _SITES else None
+
+
+_MAP_LOCALE = re.compile(r"[-_./]([a-z]{2})[-_]([A-Z]{2}|[a-z]{2})(?=[-_.])")
+_MAP_CODE = re.compile(r"\.([a-z]{2})\.\d+\.xml$")
+
+
+def foreign_sitemap(url):
+    """True for a sitemap named for another language: prod-de-DE_1.xml, sitemap.Product.de.5.xml, /et-ee/sitemap.xml. IKEA
+    lists 1,669, about 1,010 of them these (prod 2026-12-27), each one a request and 10 seconds."""
+    if foreign_section(url):
+        return True
+    name = url.split("?")[0].rsplit("/", 1)[-1]
+    locale, code = _MAP_LOCALE.search("/" + name), _MAP_CODE.search(name)
+    if locale:
+        language, country = locale.groups()
+        return language != "en" and (country.isupper() or language in _SECTIONS)
+    return bool(code) and code.group(1) in _SECTIONS
 
 
 def has_english(texts):
