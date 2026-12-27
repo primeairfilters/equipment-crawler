@@ -13,6 +13,8 @@ from pathlib import Path
 
 from selectolax.lexbor import LexborHTMLParser
 
+from crawler import keptfiles
+
 PDF_MAX_PAGES = 1000  # 2026-11-12: was 800, which cut an 808-page Delta drive manual (parse issue 544, user); 2026-11-08: was 400, which cut 14 manuals of 405-690 pages; all 21 cut ones read whole in 25-155 s
 # on the Mac with at most 545 MB (user); 2026-11-06: was 300, which cut 17 manuals (user); 2026-10-29: was 200, which cut Ruud docs 799, 800 and 604
 PDF_TIMEOUT_SECONDS = 240  # 2026-11-06: was 180, raised with the 400-page limit (user); big Ruud manuals took 63-109 s to read; 60 s cut them off
@@ -164,8 +166,10 @@ def _layout_reader():
 
 def reader_version():
     """Everything that reads a PDF's text: the layout reader, the OCR reader and this file. A parse issue of the
-    reader is taken again when this changes (crawler/issues.py)."""
-    readers = "|".join((_layout_reader(), _ocr_reader(), hashlib.sha256(Path(__file__).read_bytes()).hexdigest()))
+    reader is taken again when this changes (crawler/issues.py). An edit of this file that reads every PDF as before keeps
+    the version: keptfiles.SAME_READING."""
+    code = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    readers = "|".join((_layout_reader(), _ocr_reader(), keptfiles.SAME_READING.get(code, code)))
     return hashlib.sha256(readers.encode()).hexdigest()[:12]
 
 
@@ -185,7 +189,7 @@ def _kept_layout(data, max_pages):
     damaged). A PDF read whole (fewer pages than the limit it was read under) serves any limit: extract_layout cuts."""
     path = _layout_path(data)
     try:
-        saved = json.loads(path.read_text()) if path else None
+        saved = keptfiles.read_json(path) if path else None
     except (OSError, ValueError):
         return None
     if not isinstance(saved, dict) or saved.get("reader") != _layout_reader():
@@ -204,7 +208,7 @@ def _keep_layout(data, max_pages, raw):
     path = _layout_path(data)
     if path is None:
         return
-    _write_whole(path, {"reader": _layout_reader(), "max_pages": max_pages, "raw": raw})
+    keptfiles.write_json(path, {"reader": _layout_reader(), "max_pages": max_pages, "raw": raw})
 
 
 def _write_whole(path, value):

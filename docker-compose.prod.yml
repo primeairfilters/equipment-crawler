@@ -22,6 +22,11 @@ services:
       timeout: 5s
       retries: 30
     restart: unless-stopped
+    logging:  # Docker keeps a container's log forever unless told otherwise; the crawler's own go with each run (--rm)
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
     mem_limit: 1g
     # Parallel queries share memory through /dev/shm; Docker's default 64 MB ran out (3-18 brands a run lost their
     # coverage step, 2026-12-17 to 26). A ceiling, not set aside; what is used counts in mem_limit.

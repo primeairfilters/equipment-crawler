@@ -46,6 +46,7 @@ STUCK_GRACE = timedelta(minutes=30)  # past the turn; its sections (SECTIONS_LIM
 # closing pass takes what is left, for a while: nothing is crawled meanwhile. The rest waits for the next run.
 SECTIONS_LIMIT = timedelta(minutes=15)
 CLOSING_SECTIONS_LIMIT = timedelta(hours=1)
+COMPRESS_SECONDS = 600  # a run's share of gzipping the layouts kept before 2026-12-27 (keptfiles.py), until none is left
 STEP_MIN_SECONDS = 1  # a brand's shorter steps are not kept: 400 brands a run, and the admin page loads the summary
 
 
@@ -351,6 +352,10 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
                        ("missing_originals", "live manuals whose original is missing")):
         if report.get(key):
             summary["needs_you"].append(f"check: {len(report[key])} {words}: {report[key][:10]}")
+    from crawler.keptfiles import compress
+    until = time.monotonic() + COMPRESS_SECONDS  # also in a run the low disk is ending: it frees space
+    summary["layouts_compressed"] = step("compressing saved layouts", lambda: compress(
+        lambda: time.monotonic() < until and (window.disk_stopped() or not window.time_up())))
     summary["documents_added"] = _rows(conn, "SELECT COUNT(*) FROM documents WHERE id > %s", (first_document,))[0][0]
     summary["documents_retired"] = max(0, _rows(conn, "SELECT COUNT(*) FROM documents WHERE state = 'retired'")[0][0]
                                        - retired_before)

@@ -84,6 +84,42 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-12-27 (late night, 3) — "All stop" switch (built, **not deployed**: crawler first, then admin)
+
+- **Asked by the user:** "create an all stop for the crawler so I can set it so it doesn't run at all", in the same window as
+  "Run all the time". Migration `0049_all_stop.sql` (`control.settings.all_stop`), `clock.stopped`.
+- **On:** the cron starts nothing, on the times or all the time; a run started by the cron sees it within a minute and starts no new
+  work; `auto`, `run`, `gapfill` and `energystar` by hand say so and do nothing. The other settings are kept. The page
+  shows a red line. Uploads wait, as the run takes them in. Postgres stays up, so Breeze and the admin pages work.
+- The setting is per database, so each environment has its own.
+- **Known:** the end of a run after a stop is not immediate: run 91 took 21 minutes. Not looked into.
+- **Fixed:** the search test that failed 2 full runs of 5 (`test_the_words_way_finds_heading_words...`) compares the
+  expressions instead of the planner's pick on a nearly empty table.
+- Tests: `tests/test_all_stop.py` (7); admin PHPUnit EquipmentCrawlerTest 46, 1 skipped; the browser test passes. Full
+  crawler suite: 1,513 passed, 1 failed (the test above, fixed after; its file passes).
+
+## 2026-12-27 (late night, 2) — saved layouts gzipped, a log limit, and the kb.documents note closed (built, **not deployed**)
+
+- **Layouts (`/docs/.layout`, 12 GB on prod):** `crawler/keptfiles.py` keeps new ones gzipped and reads both kinds. The old
+  ones are gzipped at the end of each run, 10 minutes at most (also in a run the low disk is ending), each read back before
+  its original goes. Mac's 669 files: 100.6 MB -> 18.4 MB, 5 ms each to convert, reading 1.7 -> 1.5 ms. By that rate
+  prod's 142,000 take about 12 minutes, so two runs, and about 12 GB -> 2.2 GB (both estimates).
+- **No rebuild:** `textextract.py` had to change, and its hash is in the build version. `keptfiles.SAME_READING` lists an
+  edit that reads every PDF as before, and `reader_version()` keeps the old value (still 27/5dcd69aa). A test fails on any
+  reader edit until it is listed there or the new version is accepted. After a rollback the old code does not see gzipped
+  layouts and reads those PDFs again (slower, nothing lost).
+- **Container log:** prod's Postgres container keeps at most 3 files of 20 MB. The crawler's run containers are removed
+  with their logs. The next deploy recreates the database container: seconds without equipment search.
+- **`kb.documents` read whole:** 934 full reads from 12-26 21:55 to 12-27 06:13 UTC (runs 89-91), 0.06 s each when cached and
+  0.26 s when not: under 4 minutes. Not worth a change. `document_models` beside it, 585,611 full reads before the
+  0046 index, had 645 more since: F7's fix works on prod.
+- **Off switch, found:** with "Run all the time" off the nightly window still starts a run. The user set it to 1:00-1:01 AM,
+  so there is no real off today.
+- **Help articles:** 4,098 article pages on 9 sites, 2,803 on support.trane.com, each asked for again every 30 days at 10 s
+  (about 7.5 hours a month for Trane). Idea: read the API's list (100 a request, with each article's updated_at) and move
+  the next check of the unchanged ones without asking.
+- Full suite: 1,507 passed (before the log limit, which only changes the compose file). No AI cost.
+
 ## 2026-12-27 (late night) — sitemaps: some were never read, some asked for every turn (built, **not deployed**)
 
 - **Never read:** a robots.txt that names only a path ("Sitemap: /sitemap.xml") gave an address with no site, refused before
@@ -94,9 +130,6 @@ like) matter far more than brand number 350.
 - **Not built:** the 10 s gap before an address refused for its IP. No stored refusal has that reason (7,473 robots, 19 scope;
   25,412 older rows have no reason stored).
 - Tests in `tests/test_wasted_requests.py` (2, both failed first). Full suite: 1,501 passed. No AI cost.
-- **Next, saved layouts (12 GB):** the code is in `textextract.py`, whose hash is in the build version, so a plain edit
-  makes every document due again. Idea: a small table outside that file saying "this code reads the same as version X", so
-  the stamp stays 27/5dcd69aa, then gzip (5 times smaller on the Mac's 669 files) with old files converted a few minutes a run.
 
 ## 2026-12-27 (night) — requests that can only fail, and a mistake in the English rule (**deployed to prod 2026-12-27 about 06:05 UTC**, `f476419`)
 

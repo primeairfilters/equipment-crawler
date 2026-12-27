@@ -61,6 +61,14 @@ def nonstop(conn):
     return bool(row and row[0])
 
 
+def stopped(conn):
+    """The Settings window's "All stop" switch: nothing runs at all while it is on."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT all_stop FROM control.settings WHERE id = 1")
+        row = cur.fetchone()
+    return bool(row and row[0])
+
+
 def settings_saved_at(conn):
     """When the Settings tab was last saved (turning "Run all the time" on saves it)."""
     with conn.cursor() as cur:
@@ -70,8 +78,10 @@ def settings_saved_at(conn):
 
 
 def current_stop(conn, now_utc):
-    """The stop a going nightly run should have now: None with the switch on, else the times' stop, or now when it is
-    outside the times."""
+    """The stop a going nightly run should have now: now with "All stop" on, None with "Run all the time" on, else the
+    times' stop, or now when it is outside the times."""
+    if stopped(conn):
+        return now_utc
     if nonstop(conn):
         return None
     window = nightly_window(now_utc, *window_times(conn))

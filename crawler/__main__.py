@@ -316,12 +316,19 @@ def main(argv):
         migrate()
         return 0
 
-    from crawler import brands
+    from crawler import brands, clock, disk
     from crawler.db import connect
 
     conn = connect()
     try:
         try:
+            if args.command in ("auto", "run", "gapfill", "energystar") and clock.stopped(conn):
+                if args.command == "auto":  # the admin page's disk banner stays true
+                    disk.check(conn)
+                    conn.commit()
+                if not getattr(args, "nightly", False):  # the cron asks every minute: nothing to say
+                    print("All stop is on, so nothing was started. Turn it off in the admin page's crawler settings.")
+                return 0
             if args.command == "add":
                 brands.add_brand(conn, args.brand)
                 for url in args.urls:
@@ -416,7 +423,6 @@ def main(argv):
                                                by_whom=getpass.getuser())
                 print(f"Marked {first} and {second} as different manuals; check will not list them as duplicates.")
             elif args.command == "auto":
-                from crawler import clock, disk
                 from crawler.auto import CRAWL_WORKERS, run_auto
                 no_room = disk.check(conn)  # first, on every call: the admin page's banner comes from it
                 conn.commit()

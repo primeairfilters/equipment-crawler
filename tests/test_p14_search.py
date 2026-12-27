@@ -220,11 +220,13 @@ def test_the_words_way_finds_heading_words_through_the_heading_index(runtime_con
     from crawler.search import SEARCH_SQL, _rows
     found = re.findall(r"JOIN kb\.sections s ON (to_tsvector\([^)]*heading_path\)) @@ l\.query", SEARCH_SQL)
     assert len(found) == 1, found
-    _rows(runtime_conn, "SET LOCAL enable_seqscan = off")  # the test library is small enough to scan
-    _rows(runtime_conn, "SET LOCAL enable_indexscan = off")  # once vacuumed empty, any small index looks as cheap
     plan = "\n".join(r[0] for r in _rows(runtime_conn, f"EXPLAIN SELECT s.id FROM kb.sections s "
                                                        f"WHERE s.is_live AND {found[0]} @@ 'flame'::tsquery"))
-    assert "sections_live_heading_tsv" in plan, plan
+    # which index is picked in a nearly empty table is chance (it failed 2 full runs of 5 on 2026-12-27), so the expression
+    # as Postgres reads it is compared with the index's own
+    index = _rows(runtime_conn, "SELECT indexdef FROM pg_indexes WHERE indexname = 'sections_live_heading_tsv'")[0][0]
+    as_read = re.search(r"to_tsvector\([^)]*heading_path\)", plan).group(0)
+    assert as_read in index and "WHERE is_live" in index, (as_read, index)
 
 
 # ---------------------------------------------------------------- eval
