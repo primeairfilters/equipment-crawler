@@ -84,6 +84,20 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-12-27 (10) — First run with (8) and (9), and where to pick up
+
+- **Run 94** (started 21:18 UTC, first with both): at 22:24 UTC Blue Star had 140 PDFs downloaded and 149 queued (0 before), Avanti
+  274 new PDF links. The 38 answers and 4 clear matches were taken by run 93: Weil-McLain 65 PDFs, Hi-Velocity 48, Buderus 24.
+- **December's AI limit is spent** ($55.00 of $50 + $5; last call 12-20), so new PDFs wait as `extraction_status = 'waiting'`: 28,935
+  at 22:24 UTC, about $9 of January's $50. The limits stay as they are (user).
+- **A file host is judged at the start of a brand's turn, before its crawl** (`auto.py` `turn`), so PDFs on a new host (Avanti's
+  images.salsify.com, Concord's scene7) come one turn after the page is read. Concord's s7d9 host needs an AI check: January.
+- **Refused although approved:** HTP (robots.txt), Fasco on regalrexnord.com (403; Genteq and Leeson use the same site).
+- **Suggestions on the Hosts tab** (AI or rule preselecting an answer): the user decided against it.
+- **Pick up here:** after January 1, check that the brands in `HVACApp/mental_notes.md` "brands that still show 0 manuals, what is
+  left" went up; that Lutron's PDFs come in (about 9,570) and its bot checks stop after 5; and Armstrong and American Standard
+  for duplicates (baseline rows: 12,088 and 2,876).
+
 ## 2026-12-27 (9) — Documents the crawler did not see (**deployed to prod 2026-12-27**, `2aa3a89`)
 
 - **Why 21 brands read pages but had no PDF** (1 to 5 pages of 20 of them opened with the honest name; per brand in
