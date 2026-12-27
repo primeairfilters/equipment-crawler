@@ -181,6 +181,78 @@ def test_a_refusal_that_sent_nothing_is_still_tried_every_turn(world):
     assert q(world.conn, "SELECT next_check_at FROM pages WHERE brand_id = %s", (world.brand_id,)) == ((None,),)
 
 
+# ---------------------------------------------------------------- a site that only leads away (2026-12-27)
+# Tripp Lite's 750 addresses all lead to www.eaton.com and its site has never given a page: 5 tell enough.
+
+def _starts_leading_away(world, count):
+    for n in range(count):
+        _redirects_away(world, f"/away{n}", to_path=f"/moved{n}")
+        start(world, f"/away{n}")
+
+
+def test_a_site_that_only_leads_away_is_left_after_a_few_and_a_few_others_are_asked_next_turn(world):
+    _starts_leading_away(world, 12)
+    crawl(world)
+    assert paths(world) == [f"/away{n}" for n in range(5)]
+    assert _row(world, "ruud.test", "/away5") == ()  # not marked: simply not reached
+    world.clock.advance(12 * 3600)
+    crawl(world)
+    assert paths(world) == [f"/away{n}" for n in range(10)]
+
+
+def test_the_brands_other_sites_go_on_when_one_only_leads_away(world):
+    _starts_leading_away(world, 12)
+    world.approve("other2.test")
+    serve(world, "/good", host="other2.test")
+    start(world, "/good", host="other2.test")
+    crawl(world)
+    assert paths(world) == [f"/away{n}" for n in range(5)] + ["/good"]
+
+
+def test_a_site_that_ever_gave_a_page_is_read_to_the_end(world):
+    # prod: Arctic Spas 92 addresses lead away, 345 pages of the same site were read
+    serve(world, "/start")
+    start(world, "/start")
+    _starts_leading_away(world, 8)
+    serve(world, "/last")
+    start(world, "/last")
+    crawl(world)
+    assert "/last" in paths(world) and "/away7" in paths(world)
+
+
+def test_a_sitemap_is_not_a_page_the_site_gave(world):
+    serve(world, "/sitemap.xml")
+    start(world, "/sitemap.xml")
+    crawl(world)
+    q(world.conn, "UPDATE pages SET content_type = 'text/xml' WHERE brand_id = %s", (world.brand_id,))
+    _starts_leading_away(world, 12)
+    world.clock.advance(12 * 3600)
+    crawl(world)
+    assert paths(world) == ["/sitemap.xml"] + [f"/away{n}" for n in range(5)]
+
+
+def test_an_xhtml_page_is_a_page_the_site_gave(world):
+    serve(world, "/start")
+    start(world, "/start")
+    crawl(world)
+    q(world.conn, "UPDATE pages SET content_type = 'application/xhtml+xml' WHERE brand_id = %s", (world.brand_id,))
+    _starts_leading_away(world, 8)
+    world.clock.advance(12 * 3600)
+    crawl(world)
+    assert "/away7" in paths(world)
+
+
+def test_approving_the_site_it_leads_to_reads_them_all(world):
+    _starts_leading_away(world, 12)
+    for n in range(12):
+        serve(world, f"/moved{n}", host="other.test")
+    crawl(world)
+    world.approve("other.test")
+    world.clock.advance(3600)
+    crawl(world)
+    assert {f"/moved{n}" for n in range(12)} <= set(paths(world))
+
+
 # ---------------------------------------------------------------- a site that asks for a long wait (F5)
 
 def test_a_long_retry_after_does_not_hold_the_worker(world):

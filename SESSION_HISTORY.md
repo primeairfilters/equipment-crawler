@@ -84,7 +84,21 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
-## 2026-12-27 (late night, 4) — help articles: the list says which changed (built, **not deployed**)
+## 2026-12-27 (5) — a site that only leads away (Tripp Lite) is left after 5 addresses (built, **not deployed**)
+
+- **Checked first (prod, read-only):** `www.eaton.com` answers 403 to the crawler everywhere: Eaton's 55 pages and robots.txt.
+  Eaton's only document was uploaded by hand. So approving it for Tripp Lite would bring in nothing. 5 of Tripp Lite's
+  addresses asked live (honest name): all 302 to `www.eaton.com`. Tripp Lite has no document in the library.
+- **What it would still cost:** since F4 each address waits 30 days once asked, but Tripp Lite has had no turn since (run 88), so
+  its next full turn would be 750 requests (run 88: 2 h 18 min), again every 30 days.
+- **Built:** `crawl.py` `LED_AWAY_AFTER = 5`: 5 addresses of a site lead to sites not approved in one turn, and that site has
+  never given the brand a page (a sitemap does not count) -> the rest are left for the turn, about 1 minute. The next turn
+  asks 5 others; approving the site it leads to still releases the ones asked. No address is stopped, no prod data changed.
+- **Only Tripp Lite today:** the 13 other sites with 5 or more such addresses all gave pages (Arctic Spas 92 away, 345 good),
+  so they are read to the end as before.
+- Tests: 6 in `tests/test_refused_starts.py` (the 3 that need the change failed first). Full suite: 1,526 passed. No AI cost.
+
+## 2026-12-27 (late night, 4) — help articles: the list says which changed (**deployed to prod 2026-12-27**, `00b5fb7`)
 
 - **The waste:** 3,934 read article pages on 8 help centers (Trane 2,698, EcoWater 717, WaterGuru 278, AquaTru 203), each asked for
   again every 30 days at 10 s: about 11 hours a month, 7.5 of them Trane's.
@@ -97,7 +111,14 @@ like) matter far more than brand number 350.
 - **Unused indexes, looked at again:** `kb.sections_live_tsv` 491 MB and `crawl.page_text_sha` 215 MB, 0 scans. Dropping them
   loses no data, but migrations may not drop an index (`tests/test_p1_migrate.py`): the user's decision.
 - **App container logs:** `app`, `ai-service` and `admin-app` are recreated by each deploy, which removes their logs; only
-  `db` and `redis` keep theirs. Their size on the server: not known.
+  `db` and `redis` keep theirs. Checked on prod by the user 2026-12-27 (`du` on `*-json.log`): the largest log is 2.1 MB, so
+  no limit is needed. Closed.
+- **Volumes on prod** (`docker system df -v`, 2026-12-27): 32 unnamed ones with 0 links, 3.84 GB. Listed
+  by the user the same day: 31 hold PHP `vendor` or `node_modules` packages, 1 is empty, made 2026-03-18 to 08-11. Only the
+  development `docker-compose.yml` declares such volumes, not the prod one. The user removed all 32 by name on
+  2026-12-27; `df -h /` after: 35 GB free of 96 (64% used). Closed. `equipment-crawler_eq-docs-cache` (12.33 GB) also shows 0
+  links, because the crawler's containers are removed after each run: **a volume prune with `-a` would delete the layouts.**
+  Crawler database volume 28.34 GB, build cache 7.29 GB.
 
 ## 2026-12-27 (late night, 3) — "All stop" switch (**deployed to prod 2026-12-27 about 06:42 UTC**, `238e083`, then the admin)
 

@@ -36,6 +36,9 @@ PDF_FIRST, PREFERRED, OTHER = 0, 1, 2
 # answers 403 to every pool-pumps.html?total_hp=... and 200 to every plain address (prod 2026-12-26: 7,828 failed, 17,516
 # queued, 77% of its 3-hour turns). A few are asked again each turn, so a site that opens up is noticed.
 TURNED_AWAY_AFTER = 5
+# This many addresses of one site leading to sites not approved end that site for the turn, if it has never given the brand
+# a page: Tripp Lite's 750 all lead to www.eaton.com, 2 h 18 min of requests (prod 2026-12-27). The next turn asks others.
+LED_AWAY_AFTER = 5
 _ARTICLE_LD = re.compile(r'"@type"\s*:\s*"(NewsArticle|BlogPosting|Article)"')
 
 
@@ -675,6 +678,7 @@ class _BrandTurn(_StartCrawl):
         self.resting, self.held = {}, {}  # host -> when its rest ends; host -> the turn's items waiting for that
         self.codes, self.files = {}, {}  # _known_files: a file's key -> [its row, its address, may take a newer address]
         self.turned_away = {}  # a page's address without its ? part -> 403s in a row on its filtered versions
+        self.led_away, self.only_leads_away = {}, set()  # host -> its addresses that led elsewhere; hosts left for the turn
 
     # ------------------------------------------------------------ the list
 
@@ -901,6 +905,8 @@ class _BrandTurn(_StartCrawl):
             if relink_id is None:
                 if self._rests(item, url) or self.turned_away.get(_filtered_list(url), 0) >= TURNED_AWAY_AFTER:
                     continue
+                if (urlsplit(url).hostname or "").lower() in self.only_leads_away:
+                    continue
                 self.seen.add(_seen_key(url))
             fetched += self._take(url, steps, depth, parent_id, start_id, relink_id)
         waiting = _rows(self.conn, "SELECT COUNT(*) FROM pages p JOIN start_urls s ON s.id = p.start_url_id "
@@ -908,6 +914,18 @@ class _BrandTurn(_StartCrawl):
                                    "AND p.decision IS DISTINCT FROM 'skip'", (self.brand_id,))[0][0]
         _rows(self.conn, "UPDATE brand_turns SET finished_at = %s, pages_fetched = %s, pages_waiting = %s WHERE id = %s",
               (self.fetcher.now(), fetched, waiting, turn_id))
+
+    def _refused(self, url, depth, parent_id, why, landed=None):
+        super()._refused(url, depth, parent_id, why, landed)
+        if why != "scope" or landed is None:
+            return
+        host = (urlsplit(url).hostname or "").lower()
+        self.led_away[host] = self.led_away.get(host, 0) + 1
+        if self.led_away[host] == LED_AWAY_AFTER and not _rows(
+                self.conn, "SELECT 1 FROM pages p JOIN hosts h ON h.id = p.host_id WHERE p.brand_id = %s AND h.host = %s "
+                           "AND p.fetched_at IS NOT NULL AND p.fail_reason IS NULL "
+                           "AND COALESCE(p.content_type, '') !~* '/(xml|(rss|atom)[+]xml)' LIMIT 1", (self.brand_id, host)):
+            self.only_leads_away.add(host)
 
     def _rests(self, item, url):
         """True for a page of a resting site: held until the rest ends if the turn lasts that long, else left as it is for
