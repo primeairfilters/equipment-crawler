@@ -12,6 +12,7 @@ from defusedxml import ElementTree
 
 from crawler.brands import UnknownTarget, find_brand
 from crawler.hosts import in_scope, normalize_host
+from crawler.language import foreign_section
 
 MAX_SITEMAP_URLS = 5000
 _SITEMAP_LINE = re.compile(r"^\s*sitemap\s*:\s*(\S+)", re.I | re.M)
@@ -83,7 +84,7 @@ def read_sitemaps(conn, fetcher, brand_name, *, max_urls=MAX_SITEMAP_URLS):
                 break
             host, path = _host_and_path(loc)
             if (host is None or len(loc) > 2048 or not in_scope(loc, approved)
-                    or not any(host == h and path.startswith(p) for h, p in sections)):
+                    or not any(host == h and path.startswith(p) for h, p in sections) or foreign_section(loc)):
                 continue
             matched += 1
             with conn.cursor() as cur:

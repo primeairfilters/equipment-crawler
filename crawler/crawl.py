@@ -13,12 +13,13 @@ import hashlib
 import heapq
 import re
 import time
+from datetime import timedelta
 from urllib.parse import quote, unquote, urldefrag, urljoin, urlsplit, urlunsplit
 
 from selectolax.lexbor import LexborHTMLParser
 
 from crawler.clock import time_up
-from crawler import library
+from crawler import language, library
 from crawler.brands import UnknownTarget, find_brand
 from crawler.documents import record_pdf
 from crawler.feeds import feed_links, feed_prefix
@@ -26,6 +27,7 @@ from crawler.fetch import RECHECK_AFTER, RETRY_FAILED_AFTER
 from crawler.hosts import in_scope, normalize_host
 from crawler.rules import (LEARN_AFTER, PDF_LINK_SQL, Decision, Keyword, decide, is_not_document, is_pdf_link, is_valid_keyword,
                            load_keywords, parent_folder)
+from crawler.language import foreign_section
 from crawler.samefile import file_key, learn
 from crawler.textextract import index_page
 
@@ -158,8 +160,7 @@ class _StartCrawl:
         self.approved = fetcher._approved(brand_id)
         # the brand's start addresses: a link to one is crawled by rule, never sent to the paid link check (2026-11-21:
         # 653 start pages on prod had been judged by it, and a start is crawled whatever it says)
-        self.starts = {r[0] for r in _rows(conn, "SELECT url_sha FROM start_urls WHERE brand_id = %s AND status = 'active'",
-                                           (brand_id,))}
+        self.starts = _starts(conn, brand_id)
         self._limits()
         self.heap, self.order = [], 0
         self.search_hosts = set()  # hosts whose search form is already kept
@@ -261,7 +262,8 @@ class _StartCrawl:
                 self._refused(url, depth, parent_id, (result.reason or "")[:40] or None,
                               result.url if result.asked else None)
             began = time.monotonic()
-            if result.body and result.mime:
+            new_pdf = result.outcome == "fetched" and result.is_pdf  # kept once its text says it is English
+            if result.body and result.mime and not new_pdf:
                 library.keep(self.conn, result.body, result.mime)
             if result.outcome == "fetched":
                 if kind == "json":
@@ -273,7 +275,9 @@ class _StartCrawl:
                 else:
                     index_page(self.conn, page_id, result.body, is_pdf=result.is_pdf)
                     if result.is_pdf:
-                        record_pdf(self.conn, self.brand_id, page_id, url, result.body)
+                        if not self._other_language(page_id, result.body):
+                            library.keep(self.conn, result.body, result.mime)
+                            record_pdf(self.conn, self.brand_id, page_id, url, result.body)
                     else:
                         links = extract_links(result.body, result.url)
                         context = page_context(result.body, result.url)
@@ -294,6 +298,23 @@ class _StartCrawl:
         if due and self.after_page is not None:
             self.after_page()  # once per page read, after its links are recorded, so a stop mid-run keeps them
         return attempted
+
+    def _other_language(self, page_id, body):
+        """True when a PDF or office file is not English (user, 2026-12-27): its text is dropped, no document is made, and it is not asked
+        for again. One the library already has stays as it is."""
+        if _rows(self.conn, "SELECT 1 FROM documents WHERE content_sha = %s", (hashlib.sha256(body).hexdigest(),)):
+            return False
+        rows = _rows(self.conn, "SELECT body, left_out FROM page_text WHERE page_id = %s ORDER BY page_number", (page_id,))
+        other = language.not_english([r[0] for r in rows])
+        if other is None and any(r[1] for r in rows) and not any((r[0] or "").strip() for r in rows):
+            other = "es/fr"  # every page a scan OCR read as Spanish or French (textextract.ocr_pages)
+        if other is None:
+            return False
+        _rows(self.conn, "UPDATE page_text SET body = '', has_text = false WHERE page_id = %s", (page_id,))
+        _rows(self.conn, "UPDATE pages SET extraction_status = 'skipped', decision = 'skip', decided_by = 'rule', "
+                         "decision_reason = %s, next_check_at = %s WHERE id = %s",
+              (f"not English ({other})", self.fetcher.now() + NEVER, page_id))
+        return True
 
     def _office(self, page_id, url, body, file_type):
         """A spreadsheet or Word file from a brand site, read like an upload (filereaders.py) and tagged like a PDF. A
@@ -319,6 +340,8 @@ class _StartCrawl:
             return
         # is_pdf=True here means "a document the AI tags", as for uploads; found is given, so nothing is read again
         index_page(self.conn, page_id, body, is_pdf=True, found=found)
+        if self._other_language(page_id, body):
+            return
         record_pdf(self.conn, self.brand_id, page_id, url, body, file_type=file_type)
 
     def _search_form(self, url, body):
@@ -574,6 +597,16 @@ def apply_rules_version(conn):
         redecide(conn)
 
 
+NEVER = timedelta(days=3650)  # the next check of a file that is not asked for again
+
+
+def _starts(conn, brand_id):
+    """The brand's active start addresses (their hashes), without the ones a sitemap listed in another language."""
+    return {sha for sha, url, found_by in _rows(
+        conn, "SELECT url_sha, url, found_by FROM start_urls WHERE brand_id = %s AND status = 'active'", (brand_id,))
+        if found_by != "sitemap" or not foreign_section(url)}
+
+
 def redecide(conn, brand_id=None, *, host=None, folder=None):
     """D2: decide again the stored links a rule change can reach: one host folder (a learned rule), a brand, or every
     brand. Only rows the rules decided or nobody decided yet; the user's and the AI's verdicts stand. Returns the rows
@@ -582,8 +615,7 @@ def redecide(conn, brand_id=None, *, host=None, folder=None):
     brands = [brand_id] if brand_id is not None else [r[0] for r in _rows(conn, "SELECT id FROM brands ORDER BY id")]
     for bid in brands:
         keywords = load_keywords(conn, bid)
-        starts = {r[0] for r in _rows(conn, "SELECT url_sha FROM start_urls WHERE brand_id = %s AND status = 'active'",
-                                      (bid,))}
+        starts = _starts(conn, bid)
         sql = ("SELECT p.id, p.url, p.fetch_state, p.decision, p.fetched_at IS NOT NULL, l.link_text, "
                "COALESCE(p.steps_left, COALESCE(s.depth, 3) - p.depth), p.depth, p.parent_id, p.start_url_id "
                "FROM pages p LEFT JOIN start_urls s ON s.id = p.start_url_id "
@@ -635,8 +667,7 @@ class _BrandTurn(_StartCrawl):
         self.keywords, self.seen, self.link_checker = keywords, set(), link_checker
         self.max_pages, self.after_page, self.summary, self.run_id = max_pages, after_page, summary, run_id
         self.approved = fetcher._approved(brand_id)
-        self.starts = {r[0] for r in _rows(conn, "SELECT url_sha FROM start_urls WHERE brand_id = %s AND status = 'active'",
-                                           (brand_id,))}
+        self.starts = _starts(conn, brand_id)
         self._limits()
         self.heap, self.order = [], 0
         self.search_hosts = set()
@@ -672,6 +703,8 @@ class _BrandTurn(_StartCrawl):
                            "WHERE s.brand_id = %s AND s.status = 'active' AND s.kind = 'page' ORDER BY s.id",
                 (self.brand_id,)):
             url = urldefrag(url)[0]
+            if foreign_section(url) and _sha(url) not in self.starts:
+                continue
             due = next_check is None or next_check <= now
             if page_id is not None and (steps is None or steps < depth):
                 _rows(self.conn, "UPDATE pages SET steps_left = %s WHERE id = %s", (depth, page_id))
@@ -701,7 +734,7 @@ class _BrandTurn(_StartCrawl):
                 (self.brand_id, now, now)):
             if not (_steps_ok(steps, url) or leads) or not in_scope(url, self.approved) or self._held_back(url, row_id):
                 continue
-            if self._other_address(row_id, url, state):
+            if self._other_address(row_id, url, state) or (foreign_section(url) and _sha(url) not in self.starts):
                 continue
             if state == "beyond_depth":  # back in reach: decided like any link now
                 if not self._judge_back(row_id, url, parent_id):

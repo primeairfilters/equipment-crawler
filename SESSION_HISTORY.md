@@ -84,6 +84,28 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-12-27 (evening) — English only, for everything the crawler gets (built, **not deployed**)
+
+- **Decided by the user:** "At this point just keep them, but I only want English for what ever the crawler gets across
+  everything not just manuals". The library as it is stays (about 5,000 models have a manual only in another language: 860
+  only Spanish, 4,153 only others); nothing new in another language is taken.
+- **Why it happened:** the 2026-10-28 rule was built for scanned pages only. Prod: 2,684 Spanish documents (1,341 live) and
+  about 13,000 in other languages (5,212 live).
+- **Built (`crawler/language.py`, free, no AI):**
+  1. Web pages in another language's section (/de/, /fr-ca/, /ch/de/, es.brand.com) are skipped, also from sitemaps
+     (`rules.decide`, RULES_VERSION 3). Queued on prod now: Robertshaw 584, Speck Pumps 360, Sulzer 129.
+  2. PDFs and office files are judged by their text, not their address: 189 of 239 documents under /es/ are English. Not
+     English: no document, no tagging, not asked for again (and for a PDF no original kept).
+  3. Files already waiting for tagging are checked just before money is spent on them.
+  4. What the text did not settle: the AI's language tag hides it, unless a page is English or it was live before.
+  Files someone uploads are taken in any language.
+- **Accuracy on prod documents, against the AI's tags:** 15 of 6,000 English ones taken for another language (0.25%; some of
+  those tags are wrong), 885 of 1,200 others caught for free (74%). Not clear means kept.
+- **AI cost:** less: other languages are about 17% of the live sections. Not measured: the share of the waiting files.
+- **Speed:** 0.37 s for a 60-page manual of full pages. The rule change re-judges all stored links once (about 3 minutes with
+  every worker waiting, as in run 91). Reader version unchanged (27/5dcd69aa): no rebuild.
+- **Tests:** `tests/test_english_only.py` (27; the 10 that need the change failed first). Full suite: 1,468 passed.
+
 ## 2026-12-27 (later still) — The same file under a new code is not downloaded again; Blue-White's links (**deployed 2026-12-27 03:01 UTC**, 4a8eaf3)
 
 - **Found on prod:** 191,534 fetched PDF addresses for 139,916 files (`pages.content_sha`). Three causes:

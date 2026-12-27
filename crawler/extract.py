@@ -17,6 +17,7 @@ from crawler.brands import UnknownTarget, find_brand
 from crawler.db import try_lock, unlock
 from crawler.fetch import OFFICE_TYPES
 from crawler.kb import hide
+from crawler.language import has_english, not_english
 from crawler.store import save_document
 from crawler.verify import verify
 
@@ -257,8 +258,24 @@ def _finish_page(conn, page, results, now):
         issues.record(conn, content_sha, "tagging_failed", {"error": f"{exc.__class__.__name__}: {str(exc)[:500]}",
                                                             "page_id": page_id, "doc_type": doc_type})
         return False
+    if found.get("language") not in (None, "en") and not has_english(texts) and not _uploaded(conn, page_id):
+        _hide_not_english(conn, page_id, found["language"])
     _clear_batch(conn, page_id, "extracted", ai_extracted_sha=pending, ai_extractor_version=EXTRACTOR_VERSION)
     return True
+
+
+def _uploaded(conn, page_id):
+    """A file someone uploaded on purpose is taken in any language."""
+    return bool(_rows(conn, "SELECT 1 FROM pages WHERE id = %s AND url LIKE 'upload://%%'", (page_id,)))
+
+
+def _hide_not_english(conn, page_id, language):
+    """The page's document is kept from Breeze and never built or embedded (user, 2026-12-27: English only). One that was
+    live before stays: it may be the only manual a model has."""
+    for (document_id,) in _rows(conn, "SELECT d.id FROM documents d JOIN document_urls u ON u.document_id = d.id "
+                                      "JOIN pages p ON p.id = u.page_id AND p.content_sha = d.content_sha "
+                                      "WHERE u.page_id = %s AND d.hidden_at IS NULL AND d.live_build IS NULL", (page_id,)):
+        hide(conn, "document", document_id, reason=f"not English ({language})", by_whom="crawler: English only")
 
 
 def _collect(conn, client, brand_id, now, after_document):
@@ -461,6 +478,14 @@ def _extract(conn, client, brand_id, model, cap, now, max_tokens, after_document
         if ai.cost(model, input_tokens=rough, output_tokens=min(max_tokens, RESERVE_OUTPUT_TOKENS), batch=True,
                    check_long=True) > room:
             summary["held"] += 1
+            continue
+        # asked only for a document there is money for: each answer settles it, so none is judged again every turn
+        other = None if _uploaded(conn, page_id) else not_english(texts)
+        if other:
+            _exec(conn, "UPDATE pages SET extraction_status = 'skipped', ai_extractor_version = %s WHERE id = %s",
+                  (EXTRACTOR_VERSION, page_id))
+            _hide_not_english(conn, page_id, other)
+            summary["skipped"] += 1
             continue
         plan = _plan(client, model, texts, chosen, max_tokens)
         if plan is None:

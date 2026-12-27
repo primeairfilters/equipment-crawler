@@ -9,11 +9,13 @@ import re
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
+from crawler.language import foreign_section
+
 KEYWORD = re.compile(r"^[a-z0-9][a-z0-9_-]*\*?$")
 LEARN_AFTER = 5  # matching AI answers for one host's folder before a rule decides it for free
 # Bump with any change to decide() or its word lists: the next run decides every stored rule decision again once
 # (CRAWLER_WORK_LIST.md D2; the old walk did that on every pass, the work list only when this moves).
-RULES_VERSION = 2  # 2: WordPress Download Manager links are PDFs
+RULES_VERSION = 3  # 2: WordPress Download Manager links are PDFs; 3: web pages in another language's section
 
 _DOWNLOAD_MANAGER = re.compile(r"(?:^|&)wpdmdl=\d+(?:&|$)")
 # is_pdf_link for a column holding an address; %% because it goes into queries that take arguments
@@ -157,6 +159,9 @@ def decide(url, text, *, keywords, page_is_article=False):
     for k in plain:
         if k.effect == "prefer" and keyword_hits(k.keyword, url):
             return Decision("crawl", f"prefer keyword '{k.keyword}'", "rule")
+    other = foreign_section(url)
+    if other:
+        return Decision("skip", f"not English (/{other}/)", "rule", "skipped_rule")
 
     good, bad = [], []
     segments = path_segments(url)
