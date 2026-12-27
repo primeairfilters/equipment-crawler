@@ -84,7 +84,7 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
-## 2026-12-27 (later still) — The same file under a new code is not downloaded again; Blue-White's links (built, **not deployed**)
+## 2026-12-27 (later still) — The same file under a new code is not downloaded again; Blue-White's links (**deployed 2026-12-27 03:01 UTC**, 4a8eaf3)
 
 - **Found on prod:** 191,534 fetched PDF addresses for 139,916 files (`pages.content_sha`). Three causes:
   1. *Same address, a changing code after the `?`*, about 24,000: literature.nordyne.com 21,174 addresses for 3,091 files
@@ -106,11 +106,17 @@ like) matter far more than brand number 350.
 - **AI cost:** none added; the link question is saved for `wpdmdl` links.
 - **Tests:** `test_same_file_new_code.py` (5, failed first), `test_download_manager_links.py` (5 of 11 failed first, 6 guard).
   Full suite: 1,441 passed.
+- **To check after the next full run:** new PDF rows since the deploy. Before it: Mammoth 11,473 (highest id 888489), Nortek
+  11,097 (889560), Armstrong 12,088 (868824), American Standard 2,876 (836328).
+- **Money caps are reached for December** (prod `ai_calls`): embedding $5.00 of its $5 since 12-17, the rest about $50 of $50
+  since 12-20. About 210,000 live sections have no vector (estimate; word search still finds them) and 24,973 files wait
+  for tagging. The caps count by calendar month. **Decided by the user 2026-12-27: the limits are NOT raised** ($50 and $5 stay;
+  settles F3). The waiting work goes on by itself from January 1.
 - **Still open:** cause 2 (idea: stop after the headers when the site's ETag matches a stored file; ETags agree for IKEA
   1,156 of 1,156 groups, Scotsman 1,280 of 1,312, but Perlick 0; not checked: that one ETag never covers two files);
   cause 3 (reuse the other brand's copy); how to get Blue-White's 58 files (upload by hand is possible).
 
-## 2026-12-27 (later) — Late pages past the depth limit that lead to manuals are read again (built, **not deployed**)
+## 2026-12-27 (later) — Late pages past the depth limit that lead to manuals are read again (**deployed 2026-12-27 03:01 UTC**, 4a8eaf3)
 
 - **Found on prod:** 1,729 fetched web pages on 26 brands were more than 3 days late (Rheem 595, Bullfrog 368, Lennox 168,
   Continental 124, Carel 116). They sit one step past the depth limit, read in October and November; since the work list
