@@ -84,7 +84,22 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
-## 2026-12-27 (late night, 3) — "All stop" switch (built, **not deployed**: crawler first, then admin)
+## 2026-12-27 (late night, 4) — help articles: the list says which changed (built, **not deployed**)
+
+- **The waste:** 3,934 read article pages on 8 help centers (Trane 2,698, EcoWater 717, WaterGuru 278, AquaTru 203), each asked for
+  again every 30 days at 10 s: about 11 hours a month, 7.5 of them Trane's.
+- **Now (`zendesk.skip_unedited`, at the start of a brand's turn):** with 5 or more due on a site, its list is read, 100
+  articles a request (Trane: 2,507 in 26 requests, about 4.5 minutes, tried once on 2026-12-27). Articles not edited since they were
+  read wait 30 more days; edited ones and ones no longer listed are asked for as before. `edited_at` is used: `updated_at`
+  moves with a vote (Trane's newest: updated 12-27, edited 11-04). A list that is refused, or longer than asking one by one,
+  changes nothing. A new article is still found by links, as before.
+- Tests: `tests/test_help_center_list.py` (6; the 4 that need the change failed first). Full suite: 1,520 passed. No AI cost.
+- **Unused indexes, looked at again:** `kb.sections_live_tsv` 491 MB and `crawl.page_text_sha` 215 MB, 0 scans. Dropping them
+  loses no data, but migrations may not drop an index (`tests/test_p1_migrate.py`): the user's decision.
+- **App container logs:** `app`, `ai-service` and `admin-app` are recreated by each deploy, which removes their logs; only
+  `db` and `redis` keep theirs. Their size on the server: not known.
+
+## 2026-12-27 (late night, 3) — "All stop" switch (**deployed to prod 2026-12-27 about 06:42 UTC**, `238e083`, then the admin)
 
 - **Asked by the user:** "create an all stop for the crawler so I can set it so it doesn't run at all", in the same window as
   "Run all the time". Migration `0049_all_stop.sql` (`control.settings.all_stop`), `clock.stopped`.
@@ -98,7 +113,7 @@ like) matter far more than brand number 350.
 - Tests: `tests/test_all_stop.py` (7); admin PHPUnit EquipmentCrawlerTest 46, 1 skipped; the browser test passes. Full
   crawler suite: 1,513 passed, 1 failed (the test above, fixed after; its file passes).
 
-## 2026-12-27 (late night, 2) — saved layouts gzipped, a log limit, and the kb.documents note closed (built, **not deployed**)
+## 2026-12-27 (late night, 2) — saved layouts gzipped, a log limit, and the kb.documents note closed (**deployed with the entry above**)
 
 - **Layouts (`/docs/.layout`, 12 GB on prod):** `crawler/keptfiles.py` keeps new ones gzipped and reads both kinds. The old
   ones are gzipped at the end of each run, 10 minutes at most (also in a run the low disk is ending), each read back before
@@ -120,7 +135,7 @@ like) matter far more than brand number 350.
   the next check of the unchanged ones without asking.
 - Full suite: 1,507 passed (before the log limit, which only changes the compose file). No AI cost.
 
-## 2026-12-27 (late night) — sitemaps: some were never read, some asked for every turn (built, **not deployed**)
+## 2026-12-27 (late night) — sitemaps: some were never read, some asked for every turn (**deployed with the entries above**)
 
 - **Never read:** a robots.txt that names only a path ("Sitemap: /sitemap.xml") gave an address with no site, refused before
   any request. Prod: Manitowoc Ice (17 lines), Cafe, Marvair, Legrand. Now read on the site that names it. Not known until a

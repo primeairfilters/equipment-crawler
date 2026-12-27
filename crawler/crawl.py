@@ -19,7 +19,7 @@ from urllib.parse import quote, unquote, urldefrag, urljoin, urlsplit, urlunspli
 from selectolax.lexbor import LexborHTMLParser
 
 from crawler.clock import time_up
-from crawler import language, library
+from crawler import language, library, zendesk
 from crawler.brands import UnknownTarget, find_brand
 from crawler.documents import record_pdf
 from crawler.feeds import feed_links, feed_prefix
@@ -882,6 +882,7 @@ class _BrandTurn(_StartCrawl):
         self._already_read()
         self._known_files()
         self._ask_waiting()
+        zendesk.skip_unedited(self.conn, self.fetcher, self.brand_id, self.approved, time_up, RECHECK_AFTER)
         self._load()
         fetched = 0
         while self._rested() or self.heap:
