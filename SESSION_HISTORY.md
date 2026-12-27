@@ -84,6 +84,24 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-12-27 (9) — Documents the crawler did not see (built, **not deployed**)
+
+- **Why 21 brands read pages but had no PDF** (1 to 5 pages of 20 of them opened with the honest name; per brand in
+  `HVACApp/mental_notes.md`): 8 answer a bot check, 4 have PDFs the crawler missed, 5 build the page with JavaScript, 4 other.
+- **Links outside `a[href]`:** `extract_links` also takes PDFs from onclick, data- attributes and frames, and `is_pdf_link` knows
+  scene7 `/is/content/NAME`. On the saved real pages: Blue Star 161 PDFs, Avanti 13, Caterpillar 11, Concord 9; all 0 before.
+  At most 15 ms a page. An unchanged page that comes whole is searched again; migration 0051 forgets the ETags of web pages once
+  (108,880) so they do, over 30 days, and makes those four brands' 1,240 pages due now. `RULES_VERSION` 6.
+- **Approved sites with no start address were never asked for anything (241 sites):** their robots.txt is read once in 30 days and
+  the PDFs in their sitemap are taken; from a site that is not plainly the brand's, only those naming the brand; not from sites
+  approved for PDFs only. Checked first on all 236: only 6 list PDFs: assets.lutron.com 9,568, mitsubishielectric.com.au 666,
+  assaabloy.com 545 (Albany: only its own), brd.tripplite.com 70, dynacodoor.us 33, myerspowerproduct.com 17.
+- **Bot checks with status 200** were kept as pages read (Lutron 1,029 of 1,029). Now a failure `bot_check`; 5 in a row end the site
+  for the turn. Never got around (user asked 2026-12-27: permission, uploads or an open document site instead).
+- **AI cost:** no new calls; tagging Lutron's PDFs about $2.90 once.
+- **Not known:** how many manuals come in from the other brands' pages; whether the browser (`use_browser`) helps the 5
+  JavaScript sites. Tests: `tests/test_hidden_documents.py`; full suite 1,606 passed.
+
 ## 2026-12-27 (8) — Websites waiting for approval: recognised, listed and answered (**deployed to prod 2026-12-27**, `e3ad1e0`, then the admin)
 
 - **Asked by the user:** why do brands show 0 manuals, and "Its not even possible to approve a host in the host tab". Prod: 120

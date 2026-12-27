@@ -39,14 +39,46 @@ TURNED_AWAY_AFTER = 5
 # This many addresses of one site leading to sites not approved end that site for the turn, if it has never given the brand
 # a page: Tripp Lite's 750 all lead to www.eaton.com, 2 h 18 min of requests (prod 2026-12-27). The next turn asks others.
 LED_AWAY_AFTER = 5
+# This many bot checks in a row (fetch.py is_bot_check) end a site for the turn: all 1,029 of Lutron's pages were one.
+BOT_CHECKS_AFTER = 5
 _ARTICLE_LD = re.compile(r'"@type"\s*:\s*"(NewsArticle|BlogPosting|Article)"')
 
 
+# where a page may name a document other than a link's href; a picture's src, alt or title only mentions one
+_NOT_AN_ADDRESS = {"href", "alt", "title", "aria-label", "class", "id", "name", "content", "style", "value", "placeholder"}
+_QUOTED = re.compile(r"""['"]([^'"<>]+)['"]""")
+
+
+def _named_pdfs(tree):
+    """(address, text) for each PDF an element opens without being a link: a click on a table row (Blue Star), a data-
+    attribute (Avanti's data-mce-src) or a frame."""
+    for node in tree.css("*"):
+        for name, value in node.attributes.items():
+            if not value or name in _NOT_AN_ADDRESS or ".pdf" not in value.lower():
+                continue
+            found = _QUOTED.findall(value) if name.startswith("on") else [value.strip()]
+            for address in found:
+                if is_pdf_link(address) and "{" not in address and (
+                        "/" in address or not re.search(r"[\s:]", address)):
+                    near = node.text(deep=True, separator=" ", strip=True)
+                    if not near and node.parent is not None and node.parent.tag not in ("body", "html"):
+                        near = node.parent.text(deep=True, separator=" ", strip=True)
+                    yield address, near
+
+
 def extract_links(body, base_url):
-    """(absolute http(s) link, link text) for each link in an HTML page, fragments removed, in page order."""
+    """(absolute http(s) link, link text) for each link in an HTML page, fragments removed, in page order; then the PDFs it
+    opens in other ways."""
+    tree = LexborHTMLParser(body)
+    found = []
+    for node in tree.css("a[href]"):
+        found.append((node.attributes.get("href") or "", node.text(deep=True, separator=" ", strip=True)
+                      or node.attributes.get("title") or node.attributes.get("aria-label") or ""))
+    if b".pdf" in body.lower():
+        found += _named_pdfs(tree)
     links = []
-    for node in LexborHTMLParser(body).css("a[href]"):
-        href = (node.attributes.get("href") or "").strip()
+    for href, text in found:
+        href = href.strip()
         if not href:
             continue
         try:
@@ -55,8 +87,6 @@ def extract_links(body, base_url):
                 continue
         except ValueError:
             continue
-        text = node.text(deep=True, separator=" ", strip=True) or node.attributes.get("title") or \
-            node.attributes.get("aria-label") or ""
         links.append((url, " ".join(text.split())[:500]))
     return links
 
@@ -288,7 +318,7 @@ class _StartCrawl:
                               result.url if result.asked else None)
             began = time.monotonic()
             new_pdf = result.outcome == "fetched" and result.is_pdf  # kept once its text says it is English
-            if result.body and result.mime and not new_pdf:
+            if result.body and result.mime and not new_pdf and (result.outcome == "fetched" or result.is_pdf):
                 library.keep(self.conn, result.body, result.mime)
             if result.outcome == "fetched":
                 if kind == "json":
@@ -313,7 +343,9 @@ class _StartCrawl:
             elif result.outcome == "not_modified":
                 if result.is_pdf and result.body:
                     record_pdf(self.conn, self.brand_id, page_id, url, result.body)
-                links = self._known_children(page_id)
+                # an unchanged web page that came whole is searched again: links are read in more places than when it was new
+                links = extract_links(result.body, result.url) if result.body and result.mime == "text/html" else \
+                    self._known_children(page_id)
             self.summary["seconds"]["reading"] += time.monotonic() - began  # kept, its text read, its links taken out
         if page_id is not None and links:
             if not context["title"]:
@@ -703,6 +735,7 @@ class _BrandTurn(_StartCrawl):
         self.codes, self.files = {}, {}  # _known_files: a file's key -> [its row, its address, may take a newer address]
         self.turned_away = {}  # a page's address without its ? part -> 403s in a row on its filtered versions
         self.led_away, self.only_leads_away = {}, set()  # host -> its addresses that led elsewhere; hosts left for the turn
+        self.bot_checks = {}  # host -> bot checks in a row
 
     # ------------------------------------------------------------ the list
 
@@ -946,7 +979,8 @@ class _BrandTurn(_StartCrawl):
             if relink_id is None:
                 if self._rests(item, url) or self.turned_away.get(_filtered_list(url), 0) >= TURNED_AWAY_AFTER:
                     continue
-                if (urlsplit(url).hostname or "").lower() in self.only_leads_away:
+                host = (urlsplit(url).hostname or "").lower()
+                if host in self.only_leads_away or self.bot_checks.get(host, 0) >= BOT_CHECKS_AFTER:
                     continue
                 self.seen.add(_seen_key(url))
             fetched += self._take(url, steps, depth, parent_id, start_id, relink_id)
@@ -1004,10 +1038,14 @@ class _BrandTurn(_StartCrawl):
             return 0  # read under another spelling earlier in the turn
         attempted = self._visit(url, depth or 0, parent_id, "page")
         page = _filtered_list(url)
-        if page and attempted:
-            state = _rows(self.conn, "SELECT fetch_state, http_status FROM pages WHERE brand_id = %s AND url_sha = %s",
-                          (self.brand_id, _sha(url)))
-            self.turned_away[page] = self.turned_away.get(page, 0) + 1 if state and state[0] == ("failed", 403) else 0
+        if attempted:
+            state = _rows(self.conn, "SELECT fetch_state, http_status, fail_reason FROM pages WHERE brand_id = %s "
+                                     "AND url_sha = %s", (self.brand_id, _sha(url)))
+            host = (urlsplit(url).hostname or "").lower()
+            checked = bool(state) and state[0][0] == "failed" and state[0][2] == "bot_check"
+            self.bot_checks[host] = self.bot_checks.get(host, 0) + 1 if checked else 0
+            if page:
+                self.turned_away[page] = self.turned_away.get(page, 0) + 1 if state and state[0][:2] == ("failed", 403) else 0
         _rows(self.conn, "UPDATE pages SET steps_left = %s WHERE brand_id = %s AND url_sha = %s "
                          "AND (steps_left IS NULL OR steps_left < %s)", (steps, self.brand_id, _sha(url), steps))
         return attempted

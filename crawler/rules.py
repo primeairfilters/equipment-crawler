@@ -15,12 +15,15 @@ KEYWORD = re.compile(r"^[a-z0-9][a-z0-9_-]*\*?$")
 LEARN_AFTER = 5  # matching AI answers for one host's folder before a rule decides it for free
 # Bump with any change to decide() or its word lists: the next run decides every stored rule decision again once
 # (CRAWLER_WORK_LIST.md D2; the old walk did that on every pass, the work list only when this moves).
-# 2: ?wpdmdl= links are PDFs; 3: other languages' sections; 4: drawings and archives named inside; 5: PDFs named de.pdf
-RULES_VERSION = 5
+# 2: ?wpdmdl= links are PDFs; 3: other languages' sections; 4: drawings and archives named inside; 5: PDFs named de.pdf;
+# 6: scene7 content
+RULES_VERSION = 6
 
+_SCENE7_FILE = re.compile(r"https?://([a-z0-9-]+\.)*scene7\.com/is/content/([^?#]*/)?[^/?#.]+([?#]|$)", re.I)
 _DOWNLOAD_MANAGER = re.compile(r"(?:^|&)wpdmdl=\d+(?:&|$)")
 # is_pdf_link for a column holding an address; %% because it goes into queries that take arguments
-PDF_LINK_SQL = "(split_part(lower({0}), '?', 1) LIKE '%%.pdf' OR {0} ~ '^[^?]*[?]([^#]*&)?wpdmdl=[0-9]+(&|$)')"
+PDF_LINK_SQL = ("(split_part(lower({0}), '?', 1) LIKE '%%.pdf' OR {0} ~ '^[^?]*[?]([^#]*&)?wpdmdl=[0-9]+(&|$)' "
+                "OR {0} ~* '^https?://([a-z0-9-]+[.])*scene7[.]com/is/content/([^?#]*/)?[^/?#.]+([?#]|$)')")
 
 _MODEL_CODE = re.compile(r"(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*\d)[a-z0-9]{2,}(?:-?[a-z0-9]+)*")
 _GOOD_TEXT = re.compile(
@@ -122,10 +125,12 @@ def _named_inside(url):
 
 def is_pdf_link(url):
     """An address that gives a PDF: it ends in .pdf, or is a WordPress Download Manager link (?wpdmdl=NNNN: all 576
-    fetched on prod by 2026-12-27 were PDFs). PDF_LINK_SQL is the same for a query."""
+    fetched on prod by 2026-12-27 were PDFs), or a file on Adobe's scene7 with no ending (/is/content/Brand/NAME: Concord,
+    Caterpillar). PDF_LINK_SQL is the same for a query."""
     try:
         parts = urlsplit(url)
-        return parts.path.lower().endswith(".pdf") or bool(_DOWNLOAD_MANAGER.search(parts.query))
+        return (parts.path.lower().endswith(".pdf") or bool(_DOWNLOAD_MANAGER.search(parts.query))
+                or bool(_SCENE7_FILE.match(url)))
     except ValueError:
         return False
 

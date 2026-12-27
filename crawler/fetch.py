@@ -659,6 +659,8 @@ class Fetcher:
                               host_failure=raw.status == 429 or raw.status >= 500)
             if raw.too_big:
                 return failed("too_big", raw.status)
+            if raw.body is not None and kind == "page" and not api and is_bot_check(raw.body):
+                return failed("bot_check", raw.status)
             if raw.body is None:
                 return failed("bad_content_type", raw.status,
                               useless=kind == "page" and not (existing and existing["content_sha"]))
@@ -710,11 +712,18 @@ class Fetcher:
             self._host_ok(host_id)
             if unchanged:
                 return Result("not_modified", http_status=raw.status, url=current, is_pdf=is_pdf, page_id=page_id,
-                              body=raw.body if is_pdf or kind == "xml" else b"", mime=mime)
+                              body=raw.body if is_pdf or kind == "xml" or mime == "text/html" else b"", mime=mime)
             return Result("fetched", http_status=raw.status, body=raw.body, url=current, is_pdf=is_pdf,
                           page_id=page_id, mime=mime)
 
         return failed("redirects")
+
+
+def is_bot_check(body):
+    """True for the small page a site sends instead of its own, with status 200, to find out if a person is asking: Imperva's
+    (Lutron, Hitachi, Jandy, Polaris, Delta, T&S; prod 2026-12-27) or a captcha form (Apollo). It is a no, and is never got
+    around. A real page of such a site carries the same script, but is not this small."""
+    return len(body) < 5000 and (b"/_Incapsula_Resource" in body or b"lsrecaptcha-form" in body)
 
 
 def kind_of(headers):
