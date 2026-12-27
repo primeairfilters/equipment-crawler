@@ -95,8 +95,78 @@ def test_a_pdf_the_library_already_has_stays(world):
     assert stored(world) == 1
     world.clock.advance(40 * DAY)
     crawl(world)
-    assert stored(world) == 1 and paths(world).count("/manual.pdf") == 2
+    # it stays, but what it says is known: it is not asked for again (user, 2026-12-27)
+    assert stored(world) == 1 and paths(world).count("/manual.pdf") == 1
     assert world.one("SELECT decision FROM pages WHERE brand_id = %s AND is_pdf", (world.brand_id,))[0][0] == "crawl"
+
+
+def taken_before_the_rule(world, pages, language=None):
+    """A PDF the library took before English only, tagged by the AI with this language (None: not tagged yet)."""
+    import crawler.language
+    start(world)
+    serve(world, "/start", "/manual.pdf")
+    world.site.route("/manual.pdf", make_pdf(pages), headers=PDF)
+    real, crawler.language.not_english = crawler.language.not_english, lambda texts: None
+    try:
+        crawl(world)
+    finally:
+        crawler.language.not_english = real
+    q(world.conn, "UPDATE documents SET language = %s WHERE id IN (SELECT u.document_id FROM document_urls u JOIN pages p "
+                  "ON p.id = u.page_id WHERE p.brand_id = %s)", (language, world.brand_id))
+
+
+# (pages, the AI's language, times it is asked for in two turns 40 days apart)
+@pytest.mark.parametrize("pages, tagged, asked", [
+    ([SPANISH], "es", 1), ([SPANISH], None, 1),
+    ([["Modelo SF-140", "230 V 50 Hz"]], "es", 1),  # too little text to tell: the AI's word counts
+    ([SPANISH, ENGLISH], "es", 2),  # an English page: a new edition matters
+    ([ENGLISH], "en", 2), ([ENGLISH], None, 2), ([["RA15AZ24", "230 V 50 Hz"]], None, 2)])
+def test_a_library_pdf_known_to_be_in_another_language_is_not_asked_for_again(world, pages, tagged, asked):
+    taken_before_the_rule(world, pages, tagged)
+    world.clock.advance(40 * DAY)
+    crawl(world)
+    assert paths(world).count("/manual.pdf") == asked
+    assert stored(world) == 1  # what the library has stays
+
+
+# prod 2026-12-27: Speck Pumps, 6,822 files named for another language, 3 hours in each of 7 runs
+@pytest.mark.parametrize("url", [
+    "https://pim.speck-pumps.com/datasheet/49941/de.pdf", "https://a.test/x/fr.pdf?v=2",
+    "https://img.speck-pumps.com/ewqOe51q/raw:1/fn:ZmNl:1/plain/datasheet%2F49941%2Fes.pdf"])
+def test_a_pdf_named_for_another_language_is_skipped(url):
+    from crawler.rules import decide
+    decision = decide(url, "Datenblatt", keywords=[])
+    assert decision.verdict == "skip" and "not English" in decision.reason
+
+
+@pytest.mark.parametrize("url", [
+    "https://pim.speck-pumps.com/datasheet/49941/en.pdf", "https://a.test/x%2Fen.pdf",
+    # real names on prod that are not languages
+    "http://linear-solutions.com/wp-content/uploads/DR.pdf", "https://www.meccalte.com/downloads/rt.pdf",
+    "https://d363.cloudfront.net/marketing-brochures/al.pdf", "https://www.cornelliron.com/firegard/dc.pdf",
+    "https://a.test/DE.pdf", "https://a.test/de/manual.pdf", "https://a.test/sl.pdf", "https://a.test/manual-de.pdf"])
+def test_other_pdf_names_are_taken(url):
+    from crawler.rules import decide
+    assert decide(url, "Data sheet", keywords=[]).verdict == "crawl"
+
+
+def test_pdfs_named_for_another_language_are_never_requested_nor_checked_again(world):
+    start(world)
+    names = ["/sheet/1/en.pdf", "/sheet/1/de.pdf"]
+    serve(world, "/start", *names)
+    for name in names:
+        world.site.route(name, make_pdf([ENGLISH]), headers=PDF)
+    crawl(world)
+    assert "/sheet/1/de.pdf" not in paths(world) and "/sheet/1/en.pdf" in paths(world)
+    # one read before the rule: the rules judge it again and it is not checked any more
+    q(world.conn, "UPDATE pages SET decision = 'crawl', decided_by = 'rule', fetch_state = 'fetched', fetched_at = %s, "
+                  "next_check_at = %s WHERE brand_id = %s AND url LIKE '%%/de.pdf'",
+      (world.clock.now(), world.clock.now(), world.brand_id))
+    from crawler.crawl import redecide
+    redecide(world.conn, world.brand_id)
+    world.clock.advance(40 * DAY)
+    crawl(world)
+    assert "/sheet/1/de.pdf" not in paths(world) and paths(world).count("/sheet/1/en.pdf") == 2
 
 
 def test_a_sitemap_s_pages_in_another_language_are_not_added(world):
@@ -132,6 +202,15 @@ def test_a_waiting_document_in_another_language_is_never_paid_for(runtime_conn):
     assert q(runtime_conn, "SELECT extraction_status FROM pages WHERE id = %s", (page_id,))[0][0] == "skipped"
     settle(runtime_conn, fake, name)
     assert fake.requests == []
+
+
+def test_a_waiting_document_named_for_another_language_is_never_paid_for(runtime_conn):
+    # prod: Speck Pumps's es.pdf is half German and a little English, so its text alone does not tell
+    name, page_id = waiting(runtime_conn, [SPANISH + ENGLISH], url="https://a.test/sheet/9/es.pdf")
+    fake = FakeAI(lambda r: tags(language="es"))
+    settle(runtime_conn, fake, name)
+    assert fake.requests == []
+    assert q(runtime_conn, "SELECT extraction_status FROM pages WHERE id = %s", (page_id,))[0][0] == "skipped"
 
 
 def test_a_document_the_ai_finds_to_be_in_another_language_is_hidden(runtime_conn):

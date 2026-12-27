@@ -17,7 +17,7 @@ from crawler.brands import UnknownTarget, find_brand
 from crawler.db import try_lock, unlock
 from crawler.fetch import OFFICE_TYPES
 from crawler.kb import hide
-from crawler.language import has_english, not_english
+from crawler.language import foreign_file, has_english, not_english
 from crawler.store import save_document
 from crawler.verify import verify
 
@@ -480,7 +480,8 @@ def _extract(conn, client, brand_id, model, cap, now, max_tokens, after_document
             summary["held"] += 1
             continue
         # asked only for a document there is money for: each answer settles it, so none is judged again every turn
-        other = None if _uploaded(conn, page_id) else not_english(texts)
+        other = None if _uploaded(conn, page_id) else not_english(texts) or foreign_file(
+            _rows(conn, "SELECT url FROM pages WHERE id = %s", (page_id,))[0][0])
         if other:
             _exec(conn, "UPDATE pages SET extraction_status = 'skipped', ai_extractor_version = %s WHERE id = %s",
                   (EXTRACTOR_VERSION, page_id))

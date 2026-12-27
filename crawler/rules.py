@@ -9,13 +9,14 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from crawler.language import foreign_section
+from crawler.language import foreign_file, foreign_section
 
 KEYWORD = re.compile(r"^[a-z0-9][a-z0-9_-]*\*?$")
 LEARN_AFTER = 5  # matching AI answers for one host's folder before a rule decides it for free
 # Bump with any change to decide() or its word lists: the next run decides every stored rule decision again once
 # (CRAWLER_WORK_LIST.md D2; the old walk did that on every pass, the work list only when this moves).
-RULES_VERSION = 4  # 2: ?wpdmdl= links are PDFs; 3: other languages' sections; 4: drawings and archives named inside
+# 2: ?wpdmdl= links are PDFs; 3: other languages' sections; 4: drawings and archives named inside; 5: PDFs named de.pdf
+RULES_VERSION = 5
 
 _DOWNLOAD_MANAGER = re.compile(r"(?:^|&)wpdmdl=\d+(?:&|$)")
 # is_pdf_link for a column holding an address; %% because it goes into queries that take arguments
@@ -159,6 +160,9 @@ def _learned_hit(rule, url):
 def decide(url, text, *, keywords, page_is_article=False):
     text = " ".join((text or "").split())
     if is_pdf_link(url):
+        other = foreign_file(url)
+        if other:
+            return Decision("skip", f"not English ({other}.pdf)", "rule", "skipped_rule")
         return Decision("crawl", "a PDF", "rule")
     if is_not_document(url):
         kind = _named_inside(url) or _extension(url)  # fetched, it is refused as bad_content_type and retried for weeks (Ruud batch 6)

@@ -97,6 +97,18 @@ def foreign_section(url):
     return site if host.count(".") >= 2 and site in _SITES else None
 
 
+_FILE_NAME = re.compile(r"(?:/|%2[Ff])([a-z]{2})\.pdf$")
+_FILE_NAMES = (_SITES - {"cs"}) | {"it"}  # small letters only: DR.pdf, rt.pdf and al.pdf are products on prod
+
+
+def foreign_file(url):
+    """The language a PDF is named for when that is its whole name: /datasheet/49941/de.pdf, also written %2Fde.pdf. Speck
+    Pumps had 6,822 of them, 1.2 MB and 11 seconds each (prod 2026-12-27); its Spanish ones are half German with some
+    English headings, so the text alone does not tell."""
+    named = _FILE_NAME.search(re.split(r"[?#]", url, maxsplit=1)[0])
+    return named.group(1) if named and named.group(1) in _FILE_NAMES else None
+
+
 _MAP_LOCALE = re.compile(r"[-_./]([a-z]{2})[-_]([A-Z]{2}|[a-z]{2})(?=[-_.])")
 _MAP_CODE = re.compile(r"\.([a-z]{2})\.\d+\.xml$")
 

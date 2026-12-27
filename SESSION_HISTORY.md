@@ -84,7 +84,39 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
-## 2026-12-27 (5) — a site that only leads away (Tripp Lite) is left after 5 addresses (built, **not deployed**)
+## 2026-12-27 (7) — Files known to be in another language are not asked for again (built, **not deployed**)
+
+- **Asked by the user:** look at the contents, not the name. Checked on 800 Speck Pumps files: the text says "not English" for
+  190 of 200 de.pdf, 15 of 200 fr.pdf, 3 of 200 es.pdf (the Spanish ones are half German with some English), so both are used.
+- **Contents (`crawl.py` `_known_other_language`):** a library PDF due for its check that the AI tagged as another language, or
+  whose text says so when not tagged, is not asked for again; it stays in the library. One with an English page is still
+  checked. Prod: 17,649 PDF pages tagged another language, 665 of a sample of 723 (92%) would stop: about 16,200 requests a
+  month, about 50 worker hours at 11 s. Lookup on prod: 0.7 s for Swegon (1,617 files). **Trade-off:** a changed edition of
+  such a file is not noticed.
+- **Name (`language.foreign_file`, `rules.decide`, RULES_VERSION 5):** a PDF whose whole name is a language code (de.pdf,
+  `%2Fde.pdf`) is neither fetched nor checked. Small letters and 12 languages only: DR.pdf, rt.pdf, al.pdf are products. Only
+  Speck Pumps has them: 6,822 files, 8.1 GB, 21 hours a month. The next run judges the stored links again once (about 4
+  minutes).
+- **AI cost:** less, about $1 once: 2,774 waiting French and Spanish files would mostly have been tagged; `extract.py` now
+  skips a waiting file by its name too.
+- Tests: `tests/test_english_only.py` (9 failed first). `test_a_pdf_the_library_already_has_stays` now expects no second
+  request. Full suite: 1,548 passed.
+- **Run 92 at 18:36 UTC:** 141 turns done, 216 new documents. Nortek 497 new PDF rows, 331 already in the library: past
+  Mammoth's 327 it brings new files.
+
+## 2026-12-27 (6) — run 92, first checks (started 16:13 UTC, still going)
+
+- **Nortek, 16:58 UTC:** 134 new PDF rows, all files the library had, but only 3 of them Nortek's own: the rest are Mammoth's on the
+  same site (literature.nordyne.com, cause 3 below). So the changing-code fix works; this is a one-time catch-up. Mammoth has
+  327 files there that Nortek did not have, so at most 327 downloads (about 11 s each, 1 hour of one worker), then one check
+  a month per file. Not worth building cause 3 for Nortek; Hussmann not checked.
+- Re-judging the stored links (RULES_VERSION 4) took about 4 minutes. First 45 minutes: 82 turns done.
+
+- **Tripp Lite (17:25 UTC): fixed.** Turn of 45 seconds, 5 addresses asked (run 88: 2 h 18 min).
+- **Toshiba (17:16 UTC): fixed.** Turn of 9.5 minutes, 23 pages, 22 waiting (before: 3 hours a run, 3,806 waiting).
+- **Speck Pumps, new:** 6,822 of its 13,042 PDFs are named de/fr/es.pdf; 3 hours in each of runs 82 to 88. Built, see (7).
+
+## 2026-12-27 (5) — a site that only leads away (Tripp Lite) is left after 5 addresses (**deployed to prod 2026-12-27**, `949134a`)
 
 - **Checked first (prod, read-only):** `www.eaton.com` answers 403 to the crawler everywhere: Eaton's 55 pages and robots.txt.
   Eaton's only document was uploaded by hand. So approving it for Tripp Lite would bring in nothing. 5 of Tripp Lite's

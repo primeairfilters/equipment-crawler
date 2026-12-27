@@ -746,6 +746,22 @@ class _BrandTurn(_StartCrawl):
             self._put_waiting(url, steps, depth, parent_id, start_id, bool(fetched), refused=state == "refused",
                               preferred=decided_by == "rule" and decision == "crawl")
 
+    def _known_other_language(self):
+        """The brand's PDFs due for a check that the library already read and that are not English, by the AI's tag or else
+        by their text, are not asked for again (user, 2026-12-27: about 16,000 on prod, 11 seconds each, every month). They
+        stay in the library. One with an English page is still checked."""
+        now, done = self.fetcher.now(), []
+        for row_id, tagged in _rows(
+                self.conn, "SELECT p.id, d.language FROM pages p JOIN documents d ON d.content_sha = p.content_sha "
+                           "WHERE p.brand_id = %s AND p.is_pdf AND p.fetch_state = 'fetched' AND p.next_check_at <= %s "
+                           "AND d.language IS DISTINCT FROM 'en'", (self.brand_id, now)):
+            texts = [r[0] or "" for r in _rows(
+                self.conn, "SELECT body FROM page_text WHERE page_id = %s ORDER BY page_number", (row_id,))]
+            if texts and (not language.has_english(texts) if tagged else language.not_english(texts)):
+                done.append(row_id)
+        if done:
+            _rows(self.conn, "UPDATE pages SET next_check_at = %s WHERE id = ANY (%s)", (now + NEVER, done))
+
     def _known_files(self):
         """The brand's PDFs on sites that put a changing code in the address (samefile.py): one row stands for each file,
         the last one checked. Its other addresses take its next check, so a file is checked once a month, not once per
@@ -884,6 +900,7 @@ class _BrandTurn(_StartCrawl):
         self._release_held()
         self._release_refused()
         self._already_read()
+        self._known_other_language()  # before _known_files: a file's other addresses take its next check
         self._known_files()
         self._ask_waiting()
         zendesk.skip_unedited(self.conn, self.fetcher, self.brand_id, self.approved, time_up, RECHECK_AFTER)
