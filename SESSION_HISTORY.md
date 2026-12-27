@@ -84,6 +84,18 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-12-27 — The deploy changed the PDF reader by accident: every document came due for a rebuild (fix built, not deployed)
+
+- **What happened:** the image was rebuilt and `pypdfium2`, which nothing pinned, went from 5.15.2 to 5.16.1 (released the
+  day before). It is part of `reader_version`, so prod went from 27/5dcd69aa to 27/82ffb85d (both hashes reproduced from
+  the version numbers). In run 89 (started 00:35:04 UTC) every tagged, built and live document is due again, none of the
+  kept layouts count, and about 2,030 open reader problems are read again. AI cost $0, but days of reading, and only one
+  brand builds at a time: by 00:52 no page had been fetched and four of five workers were waiting.
+- **Fix:** `pypdfium2==5.15.2` in requirements.txt, and a test that every library in the reader version is pinned. After it
+  is deployed only the documents built by run 89 (about 100 by 00:53) are due again.
+- **Still open:** workers wait for the one brand that is building (`one_build`); with a normal list that is short, not
+  measured yet.
+
 ## 2026-12-26 (efficiency build, **deployed 2026-12-27 00:14 UTC**, 3a6412e) — F2, F4-F7, F10-F12 built, F1's cap built, F8/F9 proposed
 
 **After the deploy (prod):** Postgres back up 00:14:00, the 0046 index is there, and the cron's call writes
