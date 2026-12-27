@@ -639,7 +639,7 @@ class _BrandTurn(_StartCrawl):
         self._limits()
         self.heap, self.order = [], 0
         self.search_hosts = set()
-        self.child_steps, self.child_depth = 0, 1
+        self.steps, self.child_steps, self.child_depth = 1, 0, 1  # of the page being taken; of its links
         self.resting, self.held = {}, {}  # host -> when its rest ends; host -> the turn's items waiting for that
         self.turned_away = {}  # a page's address without its ? part -> 403s in a row on its filtered versions
 
@@ -678,10 +678,15 @@ class _BrandTurn(_StartCrawl):
             if due:
                 self._put_waiting(url, depth, 0, None, start_id, bool(fetched))
         # what is waiting: new pages, due rechecks, retries, and links back in reach (D1, D9)
-        for row_id, url, depth, fetched, state, decided_by, decision, steps, start_id, parent_id in _rows(
+        for row_id, url, depth, fetched, state, decided_by, decision, steps, start_id, parent_id, leads in _rows(
                 self.conn,
                 "SELECT p.id, p.url, p.depth, p.fetched_at IS NOT NULL, p.fetch_state, p.decided_by, p.decision, "
-                "COALESCE(p.steps_left, COALESCE(s.depth, 3) - p.depth), p.start_url_id, p.parent_id "
+                "COALESCE(p.steps_left, COALESCE(s.depth, 3) - p.depth), p.start_url_id, p.parent_id, "
+                # a page read before, one step past the limit, that links to a document: a new manual may appear on it
+                # (prod 2026-12-27: 1,729 such pages were weeks late; those that lead to no document stay left out)
+                "CASE WHEN p.fetch_state = 'fetched' AND COALESCE(p.steps_left, COALESCE(s.depth, 3) - p.depth) = -1 THEN "
+                "EXISTS (SELECT 1 FROM page_links l JOIN document_urls u ON u.page_id = l.to_page_id "
+                "WHERE l.from_page_id = p.id) ELSE FALSE END "
                 "FROM pages p JOIN start_urls s ON s.id = p.start_url_id "
                 "WHERE p.brand_id = %s AND s.status = 'active' AND s.kind = 'page' AND p.decision IS DISTINCT FROM 'skip' AND ("
                 " p.fetch_state IN ('queued', 'over_limit')"
@@ -692,7 +697,7 @@ class _BrandTurn(_StartCrawl):
                 "      AND split_part(lower(p.url), '?', 1) LIKE '%%.pdf'))))"
                 " ORDER BY p.next_check_at NULLS FIRST, p.id",
                 (self.brand_id, now, now)):
-            if not _steps_ok(steps, url) or not in_scope(url, self.approved) or self._held_back(url, row_id):
+            if not (_steps_ok(steps, url) or leads) or not in_scope(url, self.approved) or self._held_back(url, row_id):
                 continue
             if state == "beyond_depth":  # back in reach: decided like any link now
                 if not self._judge_back(row_id, url, parent_id):
@@ -716,7 +721,7 @@ class _BrandTurn(_StartCrawl):
 
     def _deeper(self, page_id):
         """True when this turn's link gives a page already read more steps than any link before it (D9)."""
-        steps = self.child_steps + 1
+        steps = self.steps
         return bool(_rows(self.conn, "UPDATE pages SET steps_left = %s WHERE id = %s AND (steps_left IS NULL OR "
                                      "steps_left < %s) RETURNING 1", (steps, page_id, steps)))
 
@@ -833,7 +838,8 @@ class _BrandTurn(_StartCrawl):
 
     def _take(self, url, steps, depth, parent_id, start_id, relink_id):
         self.start_id = start_id
-        self.child_steps, self.child_depth = steps - 1, (depth or 0) + 1
+        # -1 at the least: a PDF new on a page past the limit is taken (_steps_ok), its web pages are not
+        self.steps, self.child_steps, self.child_depth = steps, max(steps - 1, -1), (depth or 0) + 1
         if relink_id is not None:  # a known page that gained steps: its stored links, nothing fetched
             links = self._known_children(relink_id)
             if links:

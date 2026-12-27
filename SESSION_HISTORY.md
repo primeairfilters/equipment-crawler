@@ -84,6 +84,23 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
+## 2026-12-27 (later) — Late pages past the depth limit that lead to manuals are read again (built, **not deployed**)
+
+- **Found on prod:** 1,729 fetched web pages on 26 brands were more than 3 days late (Rheem 595, Bullfrog 368, Lennox 168,
+  Continental 124, Carel 116). They sit one step past the depth limit, read in October and November; since the work list
+  (2026-12-06) `_load` dropped them. On the nine brands checked (1,601 pages) about 219 link to a document: Continental
+  124, CrownTonka 75, Lennox 13, Trane 7. Manuals themselves are fine: 8 `.pdf` addresses were late in all.
+- **Built (`crawl.py`):** a due page one step past the limit is read again when it links to a document, and a PDF new on it is
+  taken; web pages found there stay past the limit. The others stay left out (no requests wasted).
+- **Cost:** no AI for the re-check; a new manual is tagged as usual. Requests: about 219 a month on those brands,
+  Continental about 20 minutes at 10 s each. Lookup on prod: 0.31 s for Carel, 0.27 s for Rheem.
+- **Tests:** `tests/test_past_limit_recheck.py` (5; the two that need the change failed first; the redirect one also fails with
+  its fix taken out); 588 passed in the files that use the crawl loop.
+- **Run 90 saved nothing in its first 24 minutes and is fine:** 102 brands crawled, 18 pages tried; the due pages are at
+  brands later in the list (Legrand 24,617, Hayward 17,962, IKEA 4,514, Toshiba 3,805, Turbo Air 2,427).
+- **Still open:** how many new manuals the re-check finds (only a run shows it); why 213 late rows with no start address,
+  mostly sitemap files (Chamberlain 138), are late; Doosan's 253 (redirect to a site not approved: the user's decision).
+
 ## 2026-12-27 — The deploy changed the PDF reader by accident: every document came due for a rebuild (fixed)
 
 - **What happened:** the image was rebuilt and `pypdfium2`, which nothing pinned, went from 5.15.2 to 5.16.1 (released the
