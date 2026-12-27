@@ -84,7 +84,7 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
-## 2026-12-27 (8) — Websites waiting for approval: recognised, listed and answered (built, **not deployed**)
+## 2026-12-27 (8) — Websites waiting for approval: recognised, listed and answered (**deployed to prod 2026-12-27**, `e3ad1e0`, then the admin)
 
 - **Asked by the user:** why do brands show 0 manuals, and "Its not even possible to approve a host in the host tab". Prod: 120
   active brands with 0, each with 18 to 20 turns (by cause in `mental_notes.md`). 23 of them only wait for a website's
