@@ -28,6 +28,11 @@ main() {
   echo "Running migrations (additive only)..."
   ./crawl migrate
 
+  # Docker keeps leftovers of every build and never clears them (20.7 GB on 2026-12-27). Only build cache unused for
+  # 3 days goes: never images, containers or volumes. A failed cleanup does not fail the deploy.
+  echo "Clearing build cache unused for 3 days..."
+  docker builder prune -af --filter "until=72h" | tail -n 1 || true
+
   echo "Crawler deploy complete. The next nightly run uses the new code."
 }
 

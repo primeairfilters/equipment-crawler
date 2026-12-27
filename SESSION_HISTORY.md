@@ -101,7 +101,12 @@ like) matter far more than brand number 350.
     again after a reader change) without asking `time_up`. It asks now.
   - Migration `0048_reader_stamps_back.sql` gives the 140,756 checks and 2,011 problems that run stamped their old
     version back, so the next run does not repeat them.
-- Full suite: 1,420 passed.
+- Full suite: 1,420 passed. **Deployed 2026-12-27 01:33 UTC** (ad77eca): pypdfium2 5.15.2 installed, stamps back.
+- Run 89 itself: no section or coverage failures and no shared memory error; 4,895 worker seconds went to waiting
+  to build against 336 to crawling. Run 90 (started 02:08 UTC) is the first with the new code: 36 brands
+  started in 7 minutes while sections were built, newest section stamped 27/5dcd69aa. Still open: it had saved no page
+  by then (sites were being contacted; the three brands looked at had few pages due). Check again later.
+- `deploy.sh` clears Docker build cache unused for 3 days (20.7 GB had piled up on the server from every app's deploys).
 
 ## 2026-12-26 (efficiency build, **deployed 2026-12-27 00:14 UTC**, 3a6412e) — F2, F4-F7, F10-F12 built, F1's cap built, F8/F9 proposed
 
