@@ -84,7 +84,21 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
-## 2026-12-27 (night) — requests that can only fail, and a mistake in the English rule (built, **not deployed**)
+## 2026-12-27 (late night) — sitemaps: some were never read, some asked for every turn (built, **not deployed**)
+
+- **Never read:** a robots.txt that names only a path ("Sitemap: /sitemap.xml") gave an address with no site, refused before
+  any request. Prod: Manitowoc Ice (17 lines), Cafe, Marvair, Legrand. Now read on the site that names it. Not known until a
+  run: how many manuals they add.
+- **Asked for every turn:** a sitemap that redirects to a site not approved kept no row. Now it waits 30 days, as pages do.
+  Small: at most 1 request a run for each of roughly 15 sitemaps.
+- **Not built:** the 10 s gap before an address refused for its IP. No stored refusal has that reason (7,473 robots, 19 scope;
+  25,412 older rows have no reason stored).
+- Tests in `tests/test_wasted_requests.py` (2, both failed first). Full suite: 1,501 passed. No AI cost.
+- **Next, saved layouts (12 GB):** the code is in `textextract.py`, whose hash is in the build version, so a plain edit
+  makes every document due again. Idea: a small table outside that file saying "this code reads the same as version X", so
+  the stamp stays 27/5dcd69aa, then gzip (5 times smaller on the Mac's 669 files) with old files converted a few minutes a run.
+
+## 2026-12-27 (night) — requests that can only fail, and a mistake in the English rule (**deployed to prod 2026-12-27 about 06:05 UTC**, `f476419`)
 
 - **The note "pages refused without a request are slow" was wrong.** Omron refused the same 8,330 addresses in turns of 79 s
   (runs 86, 87): under 10 ms each. Its 18 minutes in run 88 were 89 real requests; Yaskawa's 53 minutes were 283, 278 failed.
@@ -106,7 +120,7 @@ like) matter far more than brand number 350.
 - Still open: too_big, 1,025 addresses, among them IKEA's English sitemaps over 5 MB (never read, so its pages listed there
   are not found).
 
-## 2026-12-27 (evening) — English only, for everything the crawler gets (built, **not deployed**)
+## 2026-12-27 (evening) — English only, for everything the crawler gets (**deployed with the entry above**)
 
 - **Decided by the user:** "At this point just keep them, but I only want English for what ever the crawler gets across
   everything not just manuals". The library as it is stays (about 5,000 models have a manual only in another language: 860

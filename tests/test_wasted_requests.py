@@ -79,3 +79,33 @@ def test_the_sitemaps_of_other_languages_are_not_asked_for(world):
     crawl(world)
     read_sitemaps(world.conn, world.fetcher(), world.brand)
     assert "/prod-en-US_1.xml" in paths(world) and "/prod-de-DE_1.xml" not in paths(world)
+
+
+XML = {"Content-Type": "application/xml"}
+
+
+def test_a_sitemap_named_without_its_site_is_read(world):
+    """Manitowoc Ice (17 of them), Cafe, Marvair and Legrand write 'Sitemap: /sitemap.xml' (prod 2026-12-27): never read."""
+    from crawler.sitemaps import read_sitemaps
+    start(world, "/shop/start")
+    serve(world, "/shop/start")
+    world.site.route("/robots.txt", b"Sitemap: /s.xml")
+    world.site.route("/s.xml", f"<urlset><url><loc>{world.url('ruud.test', '/shop/a')}</loc></url></urlset>".encode(), headers=XML)
+    crawl(world)
+    assert read_sitemaps(world.conn, world.fetcher(), world.brand) == 1
+
+
+def test_a_sitemap_that_redirects_to_a_site_not_approved_is_not_asked_for_every_turn(world):
+    from crawler.sitemaps import read_sitemaps
+    start(world, "/shop/start")
+    serve(world, "/shop/start")
+    world.site.route("/robots.txt", f"Sitemap: {world.url('ruud.test', '/s.xml')}".encode())
+    world.site.route("/s.xml", b"", status=302, headers={"Location": "https://other.example/s.xml"})
+    crawl(world)
+    for _ in range(3):
+        read_sitemaps(world.conn, world.fetcher(), world.brand)
+        world.clock.advance(DAY)
+    assert paths(world).count("/s.xml") == 1
+    world.clock.advance(31 * DAY)
+    read_sitemaps(world.conn, world.fetcher(), world.brand)
+    assert paths(world).count("/s.xml") == 2

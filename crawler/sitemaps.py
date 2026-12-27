@@ -6,11 +6,12 @@ its pages (2026-11-21: an unchanged one came back with no body and was dropped, 
 night)."""
 import hashlib
 import re
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from defusedxml import ElementTree
 
 from crawler.brands import UnknownTarget, find_brand
+from crawler.fetch import RECHECK_AFTER
 from crawler.hosts import in_scope, normalize_host
 from crawler.language import foreign_section, foreign_sitemap
 
@@ -51,15 +52,28 @@ def _host_and_path(url):
         return None, None
 
 
+def _wait(conn, fetcher, brand_id, url, result):
+    """A sitemap that was asked for and led to a site not approved is asked for again in 30 days, not every turn: refused
+    sitemaps kept no row (as pages did, crawl.py _refused)."""
+    host_id = fetcher._host_row(_host_and_path(url)[0])["id"]
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO pages (brand_id, host_id, url, url_sha, fetch_state, fail_reason, final_url, next_check_at) "
+                    "VALUES (%s, %s, %s, %s, 'refused', %s, %s, %s) ON CONFLICT (brand_id, url_sha) DO UPDATE SET "
+                    "fail_reason = EXCLUDED.fail_reason, final_url = EXCLUDED.final_url, next_check_at = EXCLUDED.next_check_at",
+                    (brand_id, host_id, url, hashlib.sha256(url.encode("utf-8")).hexdigest(), (result.reason or "")[:40],
+                     (result.url or url)[:2000], fetcher.now() + RECHECK_AFTER))
+
+
 def read_sitemaps(conn, fetcher, brand_name, *, max_urls=MAX_SITEMAP_URLS):
     brand_id = find_brand(conn, brand_name)
     if brand_id is None:
         raise UnknownTarget(f"No brand called {brand_name}.")
     approved = [r[0] for r in _rows(
         conn, "SELECT host FROM brand_domains WHERE brand_id = %s AND status = 'approved'", (brand_id,))]
-    sections = []
+    sections, sites = [], {}
     for (start,) in _rows(conn, "SELECT url FROM start_urls WHERE brand_id = %s AND status = 'active'", (brand_id,)):
         host, path = _host_and_path(start)
+        sites.setdefault(host, start)
         folder = path[: path.rfind("/") + 1]  # the start URL's own folder; a site's top folder is too wide to use
         if host and folder not in ("", "/"):
             sections.append((host, folder))
@@ -70,7 +84,8 @@ def read_sitemaps(conn, fetcher, brand_name, *, max_urls=MAX_SITEMAP_URLS):
     for host in approved:
         rows = _rows(conn, "SELECT robots_body, robots_status FROM hosts WHERE host = %s", (host,))
         if rows and rows[0][0] and rows[0][1] is not None and 200 <= rows[0][1] < 300:
-            sitemap_urls += _SITEMAP_LINE.findall(rows[0][0])
+            # some write only a path ("Sitemap: /sitemap.xml", 20 of them on prod 2026-12-27)
+            sitemap_urls += [urljoin(sites.get(host, f"https://{host}/"), u) for u in _SITEMAP_LINE.findall(rows[0][0])]
 
     added = 0
 
@@ -98,6 +113,8 @@ def read_sitemaps(conn, fetcher, brand_name, *, max_urls=MAX_SITEMAP_URLS):
         if foreign_sitemap(url) or not in_scope(url, approved) or not fetcher.is_due(brand_id, url):
             return None, []
         result = fetcher.fetch(url, brand_id, xml=True)
+        if result.outcome == "refused" and result.asked:
+            _wait(conn, fetcher, brand_id, url, result)
         if result.outcome not in ("fetched", "not_modified") or not result.body:
             return None, []
         kind, locs = _locs(result.body)
