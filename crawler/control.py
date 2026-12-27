@@ -10,10 +10,13 @@
   the hosts it names, the brand's own site (own_site: its name is in the address) is approved at once for all its
   pages, recorded as a 'rule' decision. Every other host waits for the host judge (P18), which only ever approves PDFs.
 
+- approve_own_sites: sites found earlier that are plainly the brand's are approved too, at every run's start.
+- take_host_answers: what the user answered on the Hosts tab for a site that waited (control.host_answers, 2026-12-27).
+
 Nothing here commits; the caller does.
 """
-import json
 import re
+import unicodedata
 from urllib.parse import urlsplit
 
 from crawler import brands as crawler_brands
@@ -46,6 +49,8 @@ def sync(conn):
                 "trades = c.trades FROM control.brands c WHERE c.crawl_brand_id = b.id AND (b.monthly_budget_usd, "
                 "b.auto_hosts, b.trades) IS DISTINCT FROM (c.monthly_budget_usd, c.auto_hosts, c.trades)")
     take_start_pages(conn)
+    take_host_answers(conn)
+    approve_own_sites(conn)
     return linked
 
 
@@ -122,17 +127,84 @@ def take_start_pages(conn):
     return taken
 
 
+HOST_ANSWERS = {"all": "you approved the whole site", "near": "you approved this brand's pages on it",
+                "no": "you said no to it"}
+
+
+def take_host_answers(conn):
+    """Each answer the user gave for a waiting site (the last one, if several) is carried out once. Returns how many."""
+    taken = 0
+    for brand_id, control_id, host, answer in _rows(
+            conn, "SELECT DISTINCT ON (a.brand_id, a.host) c.crawl_brand_id, a.brand_id, a.host, a.answer "
+                  "FROM control.host_answers a JOIN control.brands c ON c.id = a.brand_id WHERE a.taken_at IS NULL "
+                  "AND c.crawl_brand_id IS NOT NULL ORDER BY a.brand_id, a.host, a.id DESC"):
+        _rows(conn, "UPDATE control.host_answers SET taken_at = (now() AT TIME ZONE 'UTC') "
+                    "WHERE brand_id = %s AND host = %s AND taken_at IS NULL", (control_id, host))
+        if answer != "no" and is_refused_host(host):
+            continue
+        if not _rows(conn, "UPDATE brand_domains SET status = %s, scope = CASE WHEN %s = 'no' THEN scope ELSE %s END "
+                           "WHERE brand_id = %s AND host = %s AND status = 'waiting' RETURNING 1",
+                     ("stopped" if answer == "no" else "approved", answer, answer, brand_id, host)):
+            continue  # settled another way meanwhile
+        _decide(conn, brand_id, host, "rejected" if answer == "no" else "confirmed", "user", HOST_ANSWERS[answer])
+        taken += 1
+    return taken
+
+
+def _decide(conn, brand_id, host, state, by, reason):
+    _rows(conn, "INSERT INTO host_decisions (brand_id, host, state, decided_by, reason) VALUES (%s, %s, %s, %s, %s) "
+                "ON CONFLICT (brand_id, host) DO UPDATE SET state = EXCLUDED.state, decided_by = EXCLUDED.decided_by, "
+                "reason = EXCLUDED.reason, updated_at = (now() AT TIME ZONE 'UTC')", (brand_id, host, state, by, reason))
+
+
+# after a short brand's name these are still its own site (tkodoors.com, mtu-solutions.com); LG's lgdoors.com is not
+AFTER_SHORT = ("products", "doors", "solutions", "group", "global", "usa", "inc")
+
+
+def _spelled(word):
+    """The ways a web address writes this word: small letters and digits only, an umlaut as one letter or two."""
+    word = word.lower()
+    german = word.translate(str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"}))
+    plain = (unicodedata.normalize("NFKD", w).encode("ascii", "ignore").decode() for w in (word, german))
+    return {p for p in (re.sub(r"[^a-z0-9]", "", w) for w in plain) if p}
+
+
+def brand_word(brand):
+    """The spellings of the brand's first word of MIN_WORD+ letters; empty for a short brand (LG)."""
+    return next((w for w in map(_spelled, brand.split()) if any(len(s) >= MIN_WORD for s in w)), set())
+
+
 def own_site(brand, host):
     """True when the host is plainly the brand's: the brand's first word of MIN_WORD+ letters is in one of its names
-    (www.ruud.com, www.americanstandardair.com), or for a short brand (LG) one name is the brand exactly."""
+    (www.ruud.com, www.americanstandardair.com), or for a short brand one name is the brand exactly (lg.com) or, with 3
+    letters, the brand and a plain word. Hyphens count on neither side: weil-mclain.com, u-line.com and hoermann.com
+    waited on prod for weeks (2026-12-27: 14 of 207 waiting sites are recognised now, all of them the brand's own)."""
     if never_asked(host):
         return False
-    labels = host.lower().split(".")[:-1]
-    words = [w for w in (re.sub(r"[^a-z0-9]", "", w) for w in brand.lower().split()) if w]
-    long = [w for w in words if len(w) >= MIN_WORD]
+    names = [re.sub(r"[^a-z0-9]", "", label) for label in host.lower().split(".")[:-1]]
+    long = brand_word(brand)
     if long:
-        return any(long[0] in label for label in labels)
-    return bool(words) and "".join(words) in labels
+        return any(word in name for word in long for name in names)
+    short = "".join(min(w, key=len) for w in map(_spelled, brand.split()) if w)
+    return bool(short) and any(n == short or (len(short) >= 3 and n in {short + a for a in AFTER_SHORT}) for n in names)
+
+
+def approve_own_sites(conn, brand_id=None):
+    """The waiting sites that are plainly their brand's own are approved for all their pages: of one brand just looked up,
+    or of every active brand (at a run's start: the rule may have learned something since they were found). Not where
+    automatic approval is off, and not one already decided. Returns [(brand_id, host)]."""
+    out = []
+    for bid, name, host in _rows(
+            conn, "SELECT b.id, b.name, d.host FROM brand_domains d JOIN brands b ON b.id = d.brand_id WHERE d.status = 'waiting' "
+                  "AND d.found_by = 'ai' AND (b.id = %s OR (%s::integer IS NULL AND b.status = 'active')) AND NOT EXISTS "
+                  "(SELECT 1 FROM host_decisions h WHERE h.brand_id = b.id AND h.host = d.host) ORDER BY b.id, d.host",
+            (brand_id, brand_id)):
+        if not own_site(name, host) or not enabled(conn, bid):
+            continue
+        _rows(conn, "UPDATE brand_domains SET status = 'approved', scope = 'all' WHERE brand_id = %s AND host = %s", (bid, host))
+        _decide(conn, bid, host, "confirmed", "rule", OWN_SITE)
+        out.append((bid, host))
+    return out
 
 
 def discover_brand(conn, client, brand_id, name, *, now=None, cap_usd=None, outcome=None):
@@ -149,14 +221,4 @@ def discover_brand(conn, client, brand_id, name, *, now=None, cap_usd=None, outc
                                          "AND found_by = 'ai' ORDER BY host", (brand_id,))]
     if not enabled(conn, brand_id):
         return [], waiting
-    out = []
-    for host in waiting:
-        if not own_site(name, host):
-            continue
-        _rows(conn, "UPDATE brand_domains SET status = 'approved', scope = 'all' WHERE brand_id = %s AND host = %s",
-              (brand_id, host))
-        _rows(conn, "INSERT INTO host_decisions (brand_id, host, state, decided_by, reason, evidence) "
-                    "VALUES (%s, %s, 'confirmed', 'rule', %s, %s) ON CONFLICT (brand_id, host) DO NOTHING",
-              (brand_id, host, OWN_SITE, json.dumps({"found_by": "discovery"})))
-        out.append((host, "own", OWN_SITE))
-    return out, []
+    return [(host, "own", OWN_SITE) for _, host in approve_own_sites(conn, brand_id)], []

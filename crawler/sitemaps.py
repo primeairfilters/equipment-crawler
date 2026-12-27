@@ -69,7 +69,8 @@ def read_sitemaps(conn, fetcher, brand_name, *, max_urls=MAX_SITEMAP_URLS):
     if brand_id is None:
         raise UnknownTarget(f"No brand called {brand_name}.")
     approved = [r[0] for r in _rows(
-        conn, "SELECT host FROM brand_domains WHERE brand_id = %s AND status = 'approved'", (brand_id,))]
+        conn, "SELECT host FROM brand_domains WHERE brand_id = %s AND status = 'approved' "
+              "AND scope <> 'near'", (brand_id,))]  # near: another company's site, its list is not this brand's
     sections, sites = [], {}
     for (start,) in _rows(conn, "SELECT url FROM start_urls WHERE brand_id = %s AND status = 'active'", (brand_id,)):
         host, path = _host_and_path(start)

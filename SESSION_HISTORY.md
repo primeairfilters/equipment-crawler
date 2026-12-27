@@ -84,7 +84,24 @@ like) matter far more than brand number 350.
 - **Three reviewers on separate parts** (AI spending, downloading, reading) found leads fast; their guesses about
   causes were wrong about half the time, so verify each on prod before building.
 
-## 2026-12-27 (7) — Files known to be in another language are not asked for again (built, **not deployed**)
+## 2026-12-27 (8) — Websites waiting for approval: recognised, listed and answered (built, **not deployed**)
+
+- **Asked by the user:** why do brands show 0 manuals, and "Its not even possible to approve a host in the host tab". Prod: 120
+  active brands with 0, each with 18 to 20 turns (by cause in `mental_notes.md`). 23 of them only wait for a website's
+  approval; in all 207 sites on 131 brands wait. Nothing reported them while automatic approval was on.
+- **Cause of 6 (a bug) and part of the short names:** `control.own_site` took the hyphen out of the brand but not of the address
+  (weilmclain / weil-mclain.com) and dropped umlauts. Fixed; 3-letter brands may be followed by a plain word (tkodoors.com,
+  mtu-solutions.com). On prod's 207: 14 recognised now, all the brand's own; the other 193 still wait.
+- **`approve_own_sites`** looks at the waiting sites again at every run's start (free). Before, only on the day of the AI lookup.
+- **Migration 0050:** `control.waiting_hosts` (0.46 s on prod), `control.host_answers` (all / near / no; the last counts, taken
+  by the next run's sync), scope `near`. A run says how many wait.
+- **`near`, for a parent company's site (pentair.com for Fleck):** web pages only when a start address, linked from one, or naming
+  the brand in the address; PDFs from the pages read; its sitemap is not used. Not known: how many manuals that finds.
+- **Admin (HVACApp):** a "Websites waiting for your answer" card on the Hosts tab. Deploy the crawler first (the page reads 0050).
+- **AI cost:** none for approving. New documents cost about $0.0003 each to tag, inside the $50 limit.
+- Tests: `tests/test_waiting_sites.py` (31; 20 failed first). Full suite: 1,579 passed. Admin PHPUnit: 49, 1 skipped.
+
+## 2026-12-27 (7) — Files known to be in another language are not asked for again (**deployed to prod 2026-12-27**, `843ff97`)
 
 - **Asked by the user:** look at the contents, not the name. Checked on 800 Speck Pumps files: the text says "not English" for
   190 of 200 de.pdf, 15 of 200 fr.pdf, 3 of 200 es.pdf (the Spanish ones are half German with some English), so both are used.

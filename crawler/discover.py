@@ -149,7 +149,7 @@ def discover(conn, client, brand_name, *, now=None, cap_usd=None, wait_after_unu
     # a redo is told not to repeat known domains, so a new start page may sit on one: the brand's own known sites
     # count, not the PDF-only hosts the crawler approved itself (scope 'pdf') nor stopped ones
     own = set() if done_at is None else {r[0] for r in _rows(
-        conn, "SELECT host FROM brand_domains WHERE brand_id = %s AND scope = 'all' AND status <> 'stopped'", (brand_id,))}
+        conn, "SELECT host FROM brand_domains WHERE brand_id = %s AND scope <> 'pdf' AND status <> 'stopped'", (brand_id,))}
     for key in ("domains", "document_hosts"):
         for entry in _items(answer, key):
             host = _clean_host(entry.get("host"))

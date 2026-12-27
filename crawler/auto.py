@@ -338,6 +338,7 @@ def _run(conn, fetcher, link_checker, ai_client, embedder, owner_connect, commit
     for brand, count in sorted_misses.get("uncovered", []):
         summary["needs_you"].append(f"Breeze was asked about {brand} {count} time(s), a brand the crawler does not "
                                     "have: add it on the admin page if you want it")
+    step("websites that wait", lambda: _waiting_sites(conn, summary))
     if sorted_misses.get("close_brand"):
         summary["needs_you"].append(f"{sorted_misses['close_brand']} brand name(s) Breeze was asked about are close to "
                                     "brands we have: pick one on the admin page's Breeze misses tab")
@@ -400,6 +401,13 @@ def _coverage(conn, fetcher, client, brand_id, name, first_document, run_id, now
 def _sync(conn):
     from crawler.control import sync
     sync(conn)
+
+
+def _waiting_sites(conn, summary):
+    """Sites found for a brand that wait for the user, with pages to read on them: nothing said so before 2026-12-27."""
+    waiting = _rows(conn, "SELECT COUNT(*) FROM control.waiting_hosts WHERE start_pages > 0 AND answer IS NULL")[0][0]
+    if waiting:
+        summary["needs_you"].append(f"{waiting} website(s) the crawler found wait for your answer: admin page, Hosts tab")
 
 
 def _find_websites(conn, client, summary, commit):

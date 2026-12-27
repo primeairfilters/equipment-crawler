@@ -174,6 +174,28 @@ class _StartCrawl:
         self.pdf_only = {r[0] for r in _rows(self.conn, "SELECT host FROM brand_domains WHERE brand_id = %s "
                                                         "AND status = 'approved' AND scope = 'pdf'", (self.brand_id,))}
         self.trial = trials(self.conn, self.brand_id)
+        # another company's site the user approved for this brand's pages only (control.host_answers)
+        self.near = {r[0] for r in _rows(self.conn, "SELECT host FROM brand_domains WHERE brand_id = %s "
+                                                    "AND status = 'approved' AND scope = 'near'", (self.brand_id,))}
+        if self.near:
+            from crawler.control import brand_word
+            self.brand_word = brand_word(_rows(self.conn, "SELECT name FROM brands WHERE id = %s", (self.brand_id,))[0][0])
+
+    def _too_far(self, url, from_url):
+        """True for a web page of another company's site that is not this brand's: not a start address, not linked from one,
+        and its address does not name the brand. Its PDFs are taken from the pages that are read."""
+        if not self.near or is_pdf_link(url):
+            return False
+        try:
+            parts = urlsplit(url)
+            if normalize_host(parts.hostname or "") not in self.near:
+                return False
+        except ValueError:
+            return False
+        if any(_sha(form) in self.starts for page in (url, from_url or "") for form in _spellings(page)):
+            return False
+        path = re.sub(r"[^a-z0-9/]", "", parts.path.lower())
+        return not any(word in path for word in self.brand_word)
 
     def _held_back(self, url, row_id=None):
         """True for a link a PDF-only host may not give: its web pages, or a PDF outside its trial."""
@@ -460,6 +482,8 @@ class _StartCrawl:
                     except ValueError:
                         continue  # an address with no usable host name: nothing to record
                     self._link(from_id, row[0], text)
+                continue
+            if self._too_far(url, context.get("url")):
                 continue
             if self._held_back(url):  # a web page of a PDF-only host, or a PDF of a host on trial
                 if not is_pdf_link(url):
@@ -1039,6 +1063,8 @@ class _BrandTurn(_StartCrawl):
                         continue  # an address with no usable host name: nothing to record
                     self._link(from_id, row[0], text)
                     self._raise(row, steps)
+                continue
+            if self._too_far(url, context.get("url")):
                 continue
             if self._held_back(url):  # a web page of a PDF-only host, or a PDF of a host on trial
                 if not is_pdf_link(url):
